@@ -77,7 +77,8 @@ class ModelConfig:
     num_labels: int | None = None
     model_init_kwargs: dict[str, Any] = field(default_factory=dict)
     device_map: str | dict | None = "auto"  # Add this line
-    trust_remote_code: bool = True
+    # Opt-in: True runs Python code from the model repo. Set it only for repos you trust.
+    trust_remote_code: bool = False
 
     def __post_init__(self):
         """Validate model configuration."""

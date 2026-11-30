@@ -507,7 +507,8 @@ def validate_dataset_access(dataset_name: str) -> tuple[bool, str]:
     try:
         from datasets import get_dataset_config_names
 
-        configs = get_dataset_config_names(dataset_name, trust_remote_code=True)
+        # No trust_remote_code: an accessibility check must not run a dataset's script.
+        configs = get_dataset_config_names(dataset_name)
         return True, f"Dataset {dataset_name} is accessible ({len(configs)} configs)"
     except Exception as e:
         if "authentication" in str(e).lower() or "403" in str(e):

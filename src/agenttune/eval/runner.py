@@ -108,7 +108,8 @@ class EvalConfig:
 
     # Data configuration
     column_mapping: dict[str, str] | None = None
-    trust_remote_code: bool = True
+    # Opt-in: True runs Python code from the model/dataset repo.
+    trust_remote_code: bool = False
 
     # --- Advanced Model Loading Parameters ---
     # Replaces 'dtype' with robust precision argument
