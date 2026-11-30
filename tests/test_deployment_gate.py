@@ -106,6 +106,33 @@ def test_score_model_empty_returns_none():
     assert gate.score_model([], lambda _i: "APPROVE") is None
 
 
+def test_empty_test_set_blocks():
+    """With nothing to score, the gate must not approve a model it never tested."""
+    gate = DeploymentGate(seed=0)
+    decision = gate.evaluate_decision([], lambda _i: "DENY", lambda _i: "APPROVE")
+    assert decision.approved is False
+    assert "empty test set" in decision.reason
+    assert decision.num_cases == 0
+
+
+def test_apply_decision_default_deploy_fn_uses_bridge_argument_names(monkeypatch):
+    """The default deploy path must call the bridge with ``trained_model_path``."""
+    import agenttune.decide.model_deployment as model_deployment
+
+    calls = {}
+
+    def fake_deploy(trained_model_path, config_path, backend="transformers"):
+        calls.update(trained_model_path=trained_model_path, config_path=config_path)
+
+    monkeypatch.setattr(model_deployment, "deploy_trained_model", fake_deploy)
+    gate = DeploymentGate(seed=0)
+    ts = gate.build_test_set(str(FIXTURE), min_samples=1)
+    decision = gate.evaluate_decision(ts, _perfect_runner(ts), _perfect_runner(ts))
+    assert decision.approved is True
+    assert gate.apply_decision(decision, "cfg.yaml", trained_path="/models/new") == "deployed"
+    assert calls == {"trained_model_path": "/models/new", "config_path": "cfg.yaml"}
+
+
 def test_compare_models_new_better():
     gate = DeploymentGate(seed=0)
     ts = gate.build_test_set(str(FIXTURE), min_samples=1)

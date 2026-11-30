@@ -127,7 +127,7 @@ _register()
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
-def create_agentic_trainer(algorithm: str, backend: str = "auto", **kwargs) -> Any:
+def create_agentic_trainer(algorithm: str, backend: str = "trl", **kwargs) -> Any:
     """
     Create an agentic trainer (GRPO, DPO, PPO, RLOO, or BCO).
 
@@ -137,11 +137,14 @@ def create_agentic_trainer(algorithm: str, backend: str = "auto", **kwargs) -> A
     Parameters
     ----------
     algorithm : "grpo" | "dpo" | "ppo" | "rloo" | "bco"
-    backend   : "auto" (default) | "trl" | "unsloth".
-                "auto" uses Unsloth if it's importable in this environment,
-                otherwise silently falls back to TRL — no error either way.
-                "trl" / "unsloth" pin a specific backend: if that one isn't
-                available, this raises instead of silently switching.
+    backend   : "trl" (default) | "unsloth" | "auto".
+                "trl" is the supported, tested backend.
+                "unsloth" pins the optional Unsloth backend (unofficial; its
+                trainers lag the TRL ones, e.g. no auto-built tool rollout).
+                "auto" uses Unsloth if it's importable, otherwise TRL. It is
+                opt-in, not the default, so installing Unsloth for another
+                project never silently changes which trainer you get.
+                "trl" / "unsloth" raise if that backend isn't available.
     **kwargs  : see the matching Trl/Unsloth agentic trainer class for
                 accepted keys.
 
