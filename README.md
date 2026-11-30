@@ -30,7 +30,7 @@ Most agent tooling covers running an agent design, a memory system, or a harness
 
 **Agentic RAG + Data Synthesis**: Trains a tool-using search agent end-to-end against a retrieval backend, or turns a raw document corpus into a difficulty-tagged, grounded multi-hop QA training set with a 6-stage synthesis pipeline.
 
-**Verified runs and known issues**: The trained paths contain no mock code. Every algorithm and component has a GPU run with captured output and its caveats. The [Known Issues](docs/community/known-issues.md) page lists what is still rough, based on reading the source and running it.
+**Verified runs and known issues (beta)**: The trained paths contain no mock code. Every algorithm and component has a GPU run with captured output and its caveats. GRPO is the most exercised path; PPO, RLOO, DPO and BCO with tool calls have open correctness issues on the [Known Issues](docs/community/known-issues.md) page, so treat them as experimental.
 
 ### The pillars of the agentic spine
 
