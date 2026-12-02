@@ -396,9 +396,11 @@ def main():
     )
     parser.add_argument(
         "--hub_private",
-        action="store_true",
+        # store_true with default=True could never be turned off; this gives
+        # --hub_private / --no-hub_private with private as the default.
+        action=argparse.BooleanOptionalAction,
         default=True,
-        help="Create the Hub repo as private (default: on).",
+        help="Create the Hub repo as private (default: on; --no-hub_private for public).",
     )
     parser.add_argument(
         "--eval_steps",

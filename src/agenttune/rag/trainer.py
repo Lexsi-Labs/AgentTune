@@ -113,7 +113,7 @@ def create_rag_trainer(
     chunk_overlap: int = 0,
     column_mapping: dict[str, str] | None = None,
     algorithm: str = "grpo",
-    backend: str = "auto",
+    backend: str = "trl",
     reward_funcs: Any = None,
     reward_weights: list[float] | None = None,
     system_prompt: str | None = None,
@@ -148,7 +148,7 @@ def create_rag_trainer(
     chunk_size / chunk_overlap : corpus chunking knobs (only used with `corpus=`).
     column_mapping : extra dataset column renames layered on top of the built-in
         question->prompt / query->prompt / gold_answer->answer aliases.
-    algorithm / backend : forwarded to create_agentic_trainer (default "grpo"/"auto").
+    algorithm / backend : forwarded to create_agentic_trainer (default "grpo"/"trl").
     reward_funcs / reward_weights : any callable(s), `REWARD_REGISTRY` string name(s), or
         a mix — passed straight through to `create_agentic_trainer`/`combine_rewards`,
         exactly like calling `create_agentic_trainer` directly. Not limited to built-ins;

@@ -7,6 +7,9 @@ stream. train/heal/distill wrap the existing runners in a later phase (6/7).
 
 from __future__ import annotations
 
+import functools
+import math
+import re
 from dataclasses import dataclass, field
 from typing import TypedDict
 
@@ -65,6 +68,12 @@ def agentic_metrics(log: EventLog, evaluator=None) -> AgenticMetrics:
 
 
 def answer_match(log: EventLog, expected) -> float:
+    """Loose check: 1.0 if ``expected`` appears anywhere in a tool result or text event.
+
+    It does not look at what the agent finally answered: a trajectory whose tool printed
+    "5" scores 1.0 even if the agent then answers "7", and "15" matches "5". Kept for
+    backwards compatibility; ``Project.evaluate`` defaults to :func:`final_answer_match`.
+    """
     if expected is None:
         return 0.0
     needle = str(expected)
@@ -73,6 +82,60 @@ def answer_match(log: EventLog, expected) -> float:
             hay = str(e.payload.get("output", e.payload.get("text", "")))
             if needle in hay:
                 return 1.0
+    return 0.0
+
+
+_NUMBER_RE = re.compile(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
+def final_answer(log: EventLog, done_tool: str = "finish") -> str | None:
+    """The agent's final answer: the ``answer`` argument of the last ``done_tool`` call,
+    else the last model-emitted text. ``None`` if the episode produced neither (for
+    example it hit the step limit while still calling tools)."""
+    for e in reversed(log.events):
+        if e.kind is EventKind.TOOL_CALL:
+            action = e.payload.get("action") or {}
+            if action.get("name") == done_tool:
+                answer = (action.get("arguments") or {}).get("answer")
+                return None if answer is None else str(answer)
+    for e in reversed(log.events):
+        if e.kind is EventKind.TEXT and e.payload.get("text"):
+            return str(e.payload["text"])
+    return None
+
+
+def _normalize_answer(text) -> str:
+    text = " ".join(str(text).split()).casefold()
+    return text.strip(" .!?;:\"'`")
+
+
+def _as_number(text: str) -> float | None:
+    """A whole answer that is one number ("5", "5.0", "1,234", "$12", "40%"), else None."""
+    cleaned = text.replace(",", "").strip("$€£%")
+    if _NUMBER_RE.fullmatch(cleaned):
+        return float(cleaned)
+    return None
+
+
+def final_answer_match(log: EventLog, expected, done_tool: str = "finish") -> float:
+    """1.0 if the agent's final answer equals ``expected``, else 0.0.
+
+    Only the final answer counts (see :func:`final_answer`), never intermediate tool
+    output. Comparison ignores case, surrounding whitespace and trailing punctuation, and
+    compares numbers by value ("5.0" == "5", "1,234" == "1234"). An episode with no final
+    answer scores 0.0. Pass ``scorer=answer_match`` to ``evaluate`` for the old behaviour.
+    """
+    if expected is None:
+        return 0.0
+    answer = final_answer(log, done_tool)
+    if answer is None:
+        return 0.0
+    got, want = _normalize_answer(answer), _normalize_answer(expected)
+    if got == want:
+        return 1.0
+    got_num, want_num = _as_number(got), _as_number(want)
+    if got_num is not None and want_num is not None:
+        return 1.0 if math.isclose(got_num, want_num, rel_tol=1e-9, abs_tol=1e-9) else 0.0
     return 0.0
 
 
@@ -194,8 +257,12 @@ class Project:
         self._emit("collect", "done", n=len(logs))
         return logs
 
-    def evaluate(self, dataset: list[dict], scorer=answer_match) -> EvalReport:
+    def evaluate(self, dataset: list[dict], scorer=final_answer_match) -> EvalReport:
         self._emit("evaluate", "started", n=len(dataset))
+        if scorer is final_answer_match:
+            # Read the final answer from whatever tool this harness ends episodes with.
+            done_tool = getattr(self.harness, "done_tool", "finish")
+            scorer = functools.partial(final_answer_match, done_tool=done_tool)
         scores = [scorer(self.infer(item["task"]), item.get("expected")) for item in dataset]
         report = {
             "n": len(scores),
