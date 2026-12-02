@@ -226,7 +226,7 @@ class FullClosedLoop:
         if not self.test_set:
             logger.warning(
                 "FullClosedLoop: empty gate test set from %s — the gate will "
-                "approve by default until enough successful runs accumulate.",
+                "block every deploy until enough successful runs accumulate.",
                 path_a.audit_log_path,
             )
 

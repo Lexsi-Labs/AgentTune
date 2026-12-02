@@ -1,9 +1,26 @@
 import asyncio
+import concurrent.futures
 import logging
+from types import SimpleNamespace
 
 from agenttune.utils.score_logger import log_score
 
 logger = logging.getLogger(__name__)
+
+
+def _run_coroutine(coro):
+    """Run ``coro`` to completion from sync code, even inside a running event loop.
+
+    ``asyncio.run`` raises when a loop is already running (Jupyter, Colab, async
+    trainers), which used to zero the whole reward batch. In that case run the
+    coroutine on a fresh loop in a worker thread instead.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 def hybrid_prm_reward(prompts: list[str], completions: list[str], **kwargs) -> list[float]:
@@ -14,6 +31,9 @@ def hybrid_prm_reward(prompts: list[str], completions: list[str], **kwargs) -> l
     Dynamic Configuration via kwargs:
       - use_llm_judge (bool): Default False. Set to True to enable soft metrics (IASA, SCSR).
       - eval_model_name (str): Default "groq/llama-3.3-70b-versatile".
+      - tool_schemas (dict): {tool_name: JSON schema of its arguments}. With schemas,
+        TAC checks each call's arguments and flags unknown tool names; without them,
+        TAC does not score calls (it can't tell valid from invalid).
       - arr_penalty_weight (float): Default 0.2
       - lcf_penalty_weight (float): Default 0.1
     """
@@ -25,6 +45,7 @@ def hybrid_prm_reward(prompts: list[str], completions: list[str], **kwargs) -> l
     eval_model_name = kwargs.get("eval_model_name", "groq/llama-3.3-70b-versatile")
     arr_penalty_weight = kwargs.get("arr_penalty_weight", 0.2)
     lcf_penalty_weight = kwargs.get("lcf_penalty_weight", 0.1)
+    tool_schemas = kwargs.get("tool_schemas")
 
     # Check if WandB is active for granular logging
     wandb_run = None
@@ -60,11 +81,24 @@ def hybrid_prm_reward(prompts: list[str], completions: list[str], **kwargs) -> l
         )
 
     # 3. Evaluate Batch with Fault Tolerance
-    model_name = eval_model_name if use_llm_judge else "offline-deterministic-only"
-
     try:
-        evaluator = TrajectoryEvaluator(model_name=model_name)
-        results = asyncio.run(evaluator.evaluate_batch(trajectories))
+        if use_llm_judge:
+            evaluator = TrajectoryEvaluator(model_name=eval_model_name, tool_schemas=tool_schemas)
+            results = _run_coroutine(evaluator.evaluate_batch(trajectories))
+        else:
+            # TAC / ARR / LCF are deterministic: compute them directly instead of
+            # sending a judge request per step that is then ignored.
+            evaluator = TrajectoryEvaluator(
+                model_name="offline-deterministic-only", tool_schemas=tool_schemas
+            )
+            results = [
+                SimpleNamespace(
+                    tac_score=evaluator._calculate_tac(t),
+                    arr_score=evaluator._calculate_arr(t),
+                    lcf_score=evaluator._calculate_lcf(t),
+                )
+                for t in trajectories
+            ]
     except Exception as e:
         logger.error(
             f"[Hybrid PRM] TrajectoryEvaluator crashed: {e}. Defaulting batch to 0.0 reward."

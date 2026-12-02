@@ -326,6 +326,18 @@ class DeploymentGate:
         ``TrajectoryEvaluator.evaluate_batch``); pass ``None`` to skip the
         trajectory check (e.g. when the eval suite hasn't run).
         """
+        if not test_set:
+            # Fail closed: with nothing to score, both models would get 0.0 and the
+            # gate would see "no regression" and approve a model it never tested.
+            decision = GateDecision(
+                approved=False,
+                reason="blocked: empty test set, nothing to compare the models on",
+                num_cases=0,
+                details={"empty_test_set": True},
+            )
+            logger.warning("GateDecision: %s", decision.reason)
+            return decision
+
         task_old = self.score_model(test_set, old_model_fn) or 0.0
         task_new = self.score_model(test_set, new_model_fn) or 0.0
         task_delta = round(task_new - task_old, 4)
@@ -403,9 +415,15 @@ class DeploymentGate:
         """
         if decision.approved:
             if deploy_fn is None:
-                from agenttune.decide.model_deployment import (
-                    deploy_trained_model as deploy_fn,  # type: ignore
-                )
+                from agenttune.decide.model_deployment import deploy_trained_model
+
+                # The bridge names its argument ``trained_model_path``; adapt it to the
+                # ``deploy_fn(config_path=..., trained_path=...)`` contract used below.
+                def deploy_fn(config_path: str, trained_path: str) -> Any:
+                    return deploy_trained_model(
+                        trained_model_path=trained_path, config_path=config_path
+                    )
+
             if trained_path is None:
                 raise ValueError("apply_decision(approved): trained_path is required to deploy.")
             deploy_fn(config_path=config_path, trained_path=trained_path)

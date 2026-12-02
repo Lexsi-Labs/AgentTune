@@ -11,17 +11,26 @@ def test_tac_score():
     # Empty tool_calls — no evidence of error → 1.0
     assert evaluator._calculate_tac({"tool_calls": []}) == 1.0
 
-    # Dict with unknown tool name (not in tool_schemas) → counted but not valid → 0.0
+    # No tool_schemas: an unknown tool name can't be judged, so it isn't scored → 1.0.
+    # (Counting it invalid made TAC punish every trajectory that used a tool.)
     traj_unknown = {"tool_calls": [{"name": "no_such_tool", "arguments": {}}]}
-    assert evaluator._calculate_tac(traj_unknown) == 0.0
+    assert evaluator._calculate_tac(traj_unknown) == 1.0
 
-    # Dict without 'name' key (malformed call) → unknown → 0.0
+    # Dict without 'name' key (malformed call) → invalid even without schemas → 0.0
     traj_malformed = {"tool_calls": [{"error_type": "nonexistent_argument"}]}
     assert evaluator._calculate_tac(traj_malformed) == 0.0
 
+    # With schemas: a tool name not in them is a hallucination → counted, not valid.
+    with_schemas = TrajectoryEvaluator(tool_schemas={"search": {"type": "object"}})
+    assert with_schemas._calculate_tac(traj_unknown) == 0.0
+
     # Mixed: one valid string + one unknown dict → 1 valid / 2 total = 0.5
     traj_mixed = {"tool_calls": ["search", {"name": "bad_tool", "arguments": {}}]}
-    assert evaluator._calculate_tac(traj_mixed) == 0.5
+    assert with_schemas._calculate_tac(traj_mixed) == 0.5
+
+    # Schema-valid arguments → 1.0
+    traj_valid = {"tool_calls": [{"name": "search", "arguments": {"q": "x"}}]}
+    assert with_schemas._calculate_tac(traj_valid) == 1.0
 
 
 def test_ter_score():
