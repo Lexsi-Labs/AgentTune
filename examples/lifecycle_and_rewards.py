@@ -7,7 +7,7 @@ the remaining lifecycle surface and the reward pillar that GRPO training consume
 
   - `Project.collect(tasks)`       -> run a batch of tasks, keep every EventLog
   - `Project.evaluate_agentic()`   -> the agentic metrics report (tac/ter/arr/scsr/rad/lcf)
-  - `answer_match(log, expected)`  -> a spine-native reward straight off an EventLog
+  - `final_answer_match(log, expected)` -> a spine-native reward straight off an EventLog
   - `REWARD_REGISTRY` + `combine_rewards(...)` -> a weighted TRL-style reward_func the GRPO
     trainer would call on candidate completions
 
@@ -21,8 +21,8 @@ from agenttune.agentic import (
     DictToolHarness,
     Project,
     ReActStrategy,
-    answer_match,
     combine_rewards,
+    final_answer_match,
 )
 
 
@@ -50,8 +50,9 @@ def main():
     report = proj.evaluate_agentic(["what is 19 + 23?"])
     print(f"[evaluate] n={report['n']}  metrics -> {report['metrics']}")
 
-    # 3) answer_match — a reward computed directly off a spine EventLog.
-    print(f"[reward]   answer_match(log, '42') -> {answer_match(logs[0], '42')}")
+    # 3) final_answer_match — a reward computed directly off a spine EventLog: it scores
+    #    the agent's final answer only, never intermediate tool output.
+    print(f"[reward]   final_answer_match(log, '42') -> {final_answer_match(logs[0], '42')}")
 
     # 4) Reward shaping for GRPO: pick funcs from the registry, weight them, and score
     #    candidate completions exactly as the trainer's rollout would.

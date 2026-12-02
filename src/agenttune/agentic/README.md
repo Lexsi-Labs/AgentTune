@@ -69,7 +69,7 @@ strategy = ReActStrategy(policy, max_steps=4)
 proj = Project(strategy=strategy, harness=harness)
 
 log = proj.infer("what is 2+3?")                 # one episode -> light-tier EventLog
-report = proj.evaluate([{"task": "what is 2+3?", "expected": "5"}])   # answer_match
+report = proj.evaluate([{"task": "what is 2+3?", "expected": "5"}])   # final_answer_match
 ametrics = proj.evaluate_agentic(["what is 2+3?"])   # real programmatic trajectory metrics
 
 # GPU-free FULL-tier rollouts via the deterministic DemoRolloutEngine.
@@ -96,7 +96,7 @@ heal -> failures: 0
 - `collect_rollout` — drives a real `RolloutEngine` through the existing `create_rollout_fn`
   (the *same* producer GRPO uses), yielding native `Trajectory` objects (the RL substrate,
   in `Project.native_trajectories`) plus `full`-tier `EventLog`s.
-- `evaluate` — scores with `answer_match` (or any `scorer(log, expected) -> float`).
+- `evaluate` — scores the agent's final answer with `final_answer_match` (or any `scorer(log, expected) -> float`).
 - `evaluate_agentic` — scores each trajectory with the existing `TrajectoryEvaluator`'s
   programmatic metrics (`tac, ter, arr, scsr, rad, lcf`) via `EventLog.to_eval_dict()` — no
   model, no network. Reference-dependent and judge/semantic metrics activate when their
@@ -200,7 +200,7 @@ Exported from `agenttune.agentic` (`__init__.py`):
 - **Harness:** `Harness`, `DictToolHarness`, `OpenEnvHarness`, `Observation`, `HarnessCapabilities`, `ConformanceReport`, `run_conformance`, `replay`
 - **Strategy:** `AgentStrategy`, `AgentState`, `ReActStrategy`, `PlanExecuteStrategy`, `ReflexionStrategy`, `MemoryReActStrategy`, `TreeOfThoughtsStrategy`, `run_episode`, `run_reflexion`
 - **Memory:** `BaseMemory`, `InContextMemory`, `VectorMemory`, `GraphMemory`, `TrajectoryStore`, `MemoryKind`, `Scope`, `MemoryItem`
-- **Project:** `Project`, `LifecycleEvent`, `answer_match`, `agentic_metrics`
+- **Project:** `Project`, `LifecycleEvent`, `final_answer_match`, `final_answer`, `answer_match` (loose), `agentic_metrics`
 - **Self-heal:** `SelfHealLoop`, `build_dataset`, `as_sync_classifier`, `as_sync_generator`
 - **Substrate:** `Trajectory`, `Step`, `TrajectoryDataset`, `ToolRegistry`, `BaseTool`, `ToolResult`, `create_rollout_engine`, `create_rollout_fn`
 

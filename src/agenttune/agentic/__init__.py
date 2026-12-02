@@ -50,6 +50,8 @@ from agenttune.agentic.project import (  # noqa: F401
     Project,
     agentic_metrics,
     answer_match,
+    final_answer,
+    final_answer_match,
 )
 from agenttune.agentic.strategy import (  # noqa: F401
     AgentState,

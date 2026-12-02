@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Audit entries log the pipeline's real input in `input` (the prompt template moves to
   `prompt_template`). `DeploymentGate` test sets and `training_bridge` SFT/BCO examples built
   from the audit log now see the actual cases.
+- `Project.evaluate` defaults to the new `final_answer_match`, which scores only the agent's
+  final answer (the last `finish` call's `answer`, or its last text), comparing case-,
+  whitespace- and punctuation-insensitively and numbers by value. The old default,
+  `answer_match`, gave 1.0 whenever any tool result contained the expected text: an agent
+  that computed 5 and then answered "7" or "I don't know" scored full marks, and "15"
+  matched "5". `answer_match` is still exported; pass `scorer=answer_match` for the old
+  behaviour. `final_answer(log)` returns the final answer itself.
 - Development status classifier: Beta.
 
 ### Fixed
