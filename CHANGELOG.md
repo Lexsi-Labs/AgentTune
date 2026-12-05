@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Pillow is now `>=13.0.0,<14` (security fixes) and `pdfplumber` `<0.12`. On Colab, which ships Pillow 11.3, installing
+  AgentTune replaces it: restart the runtime afterwards.
+
 ### Added
 
 - `result_match_reward(..., gold_sql=..., db_paths=...)`, both optional dataset columns:
