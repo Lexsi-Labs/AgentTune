@@ -269,3 +269,14 @@ def test_dataset_column_named_conversations_is_not_the_reply():
 
 def test_a_thousands_group_is_not_read_alone():
     assert sql.reward_correct_answer([_reply("Total: Rs.1,234")], answer=["234"]) == [0.0]
+
+
+@pytest.mark.parametrize(
+    "text,gold,expected",
+    [
+        ("<answer>42</answer> Reorder point is 1000.", "42", 1.5),
+        ("last_audit=2023<answer>No such SKU.</answer>", "2023", 0.0),
+    ],
+)
+def test_answer_tag_is_the_answer(text, gold, expected):
+    assert sql.reward_correct_answer([_reply(text)], answer=[gold]) == [expected]

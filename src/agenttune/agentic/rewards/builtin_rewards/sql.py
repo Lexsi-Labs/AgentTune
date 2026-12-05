@@ -563,6 +563,9 @@ def reward_correct_answer(completions, answer=None, **kwargs):
     for i, (comp, gt) in enumerate(zip(completions, answer or [], strict=False)):
         # A number the model only mentions while reasoning is not its answer.
         final_text = _strip_thinking(_final_reply(comp, i, kwargs))
+        tagged = re.findall(r"<answer>(.*?)</answer>", final_text, re.DOTALL | re.IGNORECASE)
+        if tagged:
+            final_text = tagged[-1]
         numbers = _ANSWER_NUMBER_RE.findall(final_text)
         try:
             gt_val = float(gt)
