@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GrepTool` no longer runs its pattern through a shell; a crafted pattern could run any
   command on the host.
 - `SQLDatabaseTool` opens its database read-only: SQLite with `mode=ro` (a missing file is an error,
-  not a new empty database), and PostgreSQL and MySQL sessions as read-only. The query action (and
+  not a new empty database). PostgreSQL and MySQL sessions are set read-only too, but a statement can
+  undo that default, so connect with a database role that can only read; on those two backends the
+  statement check is also stricter (no extra semicolon, dollar quote, backslash, `#` or `/*!`). The query action (and
   every tool built on it: `query`, `make_query_tool`, FinQA's `query_finqa_tables`) also only accepts
   a single read-only `SELECT`/`WITH` statement. `db_uri` is set when the tool is built and is no
   longer a parameter of `execute()`, so it is not part of the tool schema the model sees. The setup

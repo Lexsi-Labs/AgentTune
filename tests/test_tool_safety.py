@@ -139,3 +139,24 @@ def test_path_with_spaces_and_special_characters_still_opens(tmp_path):
     conn.commit()
     conn.close()
     assert SQLDatabaseTool(f"sqlite:///{path}").query("SELECT a FROM t") == [(5,)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1; DELETE FROM t",
+        "SELECT $$a;b$$",
+        "SELECT 'a\\' ; DELETE FROM t",
+        "SELECT 1 # comment",
+        "SELECT 1 /*! DELETE FROM t */",
+    ],
+)
+def test_strict_check_refuses_dialect_sensitive_text(sql):
+    assert check_read_only_sql(sql, strict=True) is not None
+
+
+@pytest.mark.parametrize(
+    "sql", ["SELECT a FROM t", "select a from t;", "WITH x AS (SELECT 1) SELECT * FROM x"]
+)
+def test_strict_check_allows_plain_reads(sql):
+    assert check_read_only_sql(sql, strict=True) is None

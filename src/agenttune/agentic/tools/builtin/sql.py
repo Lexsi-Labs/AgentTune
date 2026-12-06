@@ -33,8 +33,26 @@ _NON_CODE = re.compile(
 )
 
 
-def check_read_only_sql(sql: str) -> str | None:
-    """Return an error message if ``sql`` is not a single read-only statement, else None."""
+# Constructs whose meaning differs between SQL dialects, so a pattern written for one reads another
+# dialect's statement wrongly: a second statement, dollar-quoted strings, backslash escapes, `#`
+# comments and MySQL's executable `/*! ... */` comments. For PostgreSQL and MySQL a query that
+# uses any of them is refused instead of parsed.
+_DIALECT_SENSITIVE = re.compile(r"[\\$#]|/\*!")
+
+
+def check_read_only_sql(sql: str, strict: bool = False) -> str | None:
+    """Return an error message if ``sql`` is not a single read-only statement, else None.
+
+    ``strict`` is for databases other than SQLite: it also refuses a semicolon before the end,
+    dollar quotes, backslashes, ``#`` and ``/*!``, because those read differently per dialect.
+    """
+    if strict:
+        body = sql.rstrip().rstrip(";")
+        if ";" in body or _DIALECT_SENSITIVE.search(body):
+            return (
+                "Only a single plain read-only statement is allowed on this database "
+                "(no extra semicolons, dollar quotes, backslashes, '#' or '/*!')."
+            )
     # Drop string literals, quoted identifiers and comments before looking at keywords,
     # so `WHERE note = 'drop table'` or a column named "update" is not refused.
     # One left-to-right pass, so a quote inside a comment is not read as a string start
@@ -69,7 +87,12 @@ def _read_only_engine(uri: str):
       is an error instead of a new empty database.
     * PostgreSQL: every transaction is read-only (``postgresql_readonly``).
     * MySQL and MariaDB: each session starts ``READ ONLY``.
-    * Other backends: not enforced here. Use a database role that can only read.
+    * Other backends: not enforced here.
+
+    For PostgreSQL and MySQL these are defaults a statement can undo, so they are not a
+    guarantee. Connect with a database role that can only read, and keep it without file
+    privileges. ``check_read_only_sql(strict=True)`` runs on these backends and refuses the
+    constructs that give a statement a second meaning.
     """
     from sqlalchemy import create_engine, event
     from sqlalchemy.engine import make_url
@@ -135,6 +158,12 @@ class SQLDatabaseTool(BaseTool):
                 "No db_uri set. Pass it at construction: SQLDatabaseTool('sqlite:///mydb.db')"
             )
         return uri
+
+    def _strict_sql_check(self) -> bool:
+        """True for every backend except SQLite (see ``check_read_only_sql``)."""
+        from sqlalchemy.engine import make_url
+
+        return make_url(self._resolve_uri()).get_backend_name() != "sqlite"
 
     def _get_db(self) -> SQLDatabase:
         """Return the cached LangChain SQLDatabase, built on a read-only engine."""
@@ -455,7 +484,7 @@ class SQLDatabaseTool(BaseTool):
                 )
 
             if action == "sql_db_query":
-                problem = check_read_only_sql(input)
+                problem = check_read_only_sql(input, strict=self._strict_sql_check())
                 if problem:
                     return ToolResult(success=False, output=None, error=problem)
 
