@@ -149,6 +149,10 @@ def test_path_with_spaces_and_special_characters_still_opens(tmp_path):
         "SELECT 'a\\' ; DELETE FROM t",
         "SELECT 1 # comment",
         "SELECT 1 /*! DELETE FROM t */",
+        "SELECT 1 /*M! DELETE FROM t */",
+        "SELECT 1 /* plain comment */",
+        "SELECT LOAD_FILE('/etc/passwd')",
+        "SELECT pg_read_file('/etc/passwd')",
     ],
 )
 def test_strict_check_refuses_dialect_sensitive_text(sql):

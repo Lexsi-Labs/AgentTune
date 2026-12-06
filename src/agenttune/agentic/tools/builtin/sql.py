@@ -35,24 +35,32 @@ _NON_CODE = re.compile(
 
 # Constructs whose meaning differs between SQL dialects, so a pattern written for one reads another
 # dialect's statement wrongly: a second statement, dollar-quoted strings, backslash escapes, `#`
-# comments and MySQL's executable `/*! ... */` comments. For PostgreSQL and MySQL a query that
-# uses any of them is refused instead of parsed.
-_DIALECT_SENSITIVE = re.compile(r"[\\$#]|/\*!")
+# comments and block comments (MySQL runs `/*! ... */`, MariaDB `/*M! ... */`). For PostgreSQL and
+# MySQL a query that uses any of them is refused instead of parsed.
+_DIALECT_SENSITIVE = re.compile(r"[\\$#]|/\*")
+# Functions that read or write server files. `INTO OUTFILE` and `COPY` are already refused above.
+_FILE_ACCESS = re.compile(
+    r"\b(LOAD_FILE|PG_READ_FILE|PG_READ_BINARY_FILE|PG_LS_DIR|PG_STAT_FILE|LO_IMPORT|LO_EXPORT)\b",
+    re.IGNORECASE,
+)
 
 
 def check_read_only_sql(sql: str, strict: bool = False) -> str | None:
     """Return an error message if ``sql`` is not a single read-only statement, else None.
 
     ``strict`` is for databases other than SQLite: it also refuses a semicolon before the end,
-    dollar quotes, backslashes, ``#`` and ``/*!``, because those read differently per dialect.
+    dollar quotes, backslashes, ``#`` and any block comment, because those read differently per
+    dialect, and the functions that read server files.
     """
     if strict:
         body = sql.rstrip().rstrip(";")
         if ";" in body or _DIALECT_SENSITIVE.search(body):
             return (
                 "Only a single plain read-only statement is allowed on this database "
-                "(no extra semicolons, dollar quotes, backslashes, '#' or '/*!')."
+                "(no extra semicolons, dollar quotes, backslashes, '#' or block comments)."
             )
+        if _FILE_ACCESS.search(body):
+            return "Functions that read or write server files are not allowed."
     # Drop string literals, quoted identifiers and comments before looking at keywords,
     # so `WHERE note = 'drop table'` or a column named "update" is not refused.
     # One left-to-right pass, so a quote inside a comment is not read as a string start
