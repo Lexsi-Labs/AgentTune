@@ -47,6 +47,10 @@ class TestAuditWriter:
                 assert entry["stage_id"] == "s1"
                 assert entry["output"] == "test output"
                 assert entry["latency_ms"] == 100
+                # "input" is the case the pipeline ran on, not the prompt template;
+                # DeploymentGate replays it and training_bridge trains on it.
+                assert entry["input"] == "test input"
+                assert entry["prompt_template"] == "test prompt"
 
     def test_write_final_entry(self):
         """Test writing final completion entry."""

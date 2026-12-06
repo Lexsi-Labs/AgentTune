@@ -76,9 +76,13 @@ class TrajectoryEvaluator:
                         valid_args += 1
                     except Exception:
                         pass  # validation failed
-                else:
-                    # Unknown tool or missing schema
+                elif not name or self.tool_schemas:
+                    # A call with no tool name is malformed; with schemas given, a
+                    # name not among them is a hallucinated tool. Both are invalid.
                     total_args += 1
+                # With no schemas at all there is nothing to validate against, so the
+                # call is not scored. Counting it invalid made TAC 0.0 for any
+                # trajectory that used a tool and 1.0 for one that used none.
             else:
                 total_args += 1
                 valid_args += 1  # If just string, assume valid for fallback

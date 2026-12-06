@@ -111,10 +111,11 @@ class EvalRunner:
             expected = r.get("expected_verdict")
             entries = audit_index.get(state.pipeline_id, [])
 
-            # Accuracy
-            if expected and state.verdict:
+            # Accuracy. A run that crashed or produced no verdict counts as wrong;
+            # dropping it from the denominator would let a broken pipeline pass CI.
+            if expected:
                 n_with_expected += 1
-                if str(state.verdict).upper() == str(expected).upper():
+                if state.verdict and str(state.verdict).upper() == str(expected).upper():
                     correct += 1
 
             # Latency
@@ -122,11 +123,9 @@ class EvalRunner:
                 latencies_ms.append(state.elapsed_seconds * 1000.0)
 
             # Cost: sum stage-level cost_usd entries
-            pipeline_cost = sum(
-                float(e["cost_usd"]) for e in entries if e.get("cost_usd") is not None
-            )
-            if pipeline_cost > 0:
-                costs.append(pipeline_cost)
+            # A run with audit entries is measured, even at 0.0 (local model, rule stages).
+            if entries:
+                costs.append(sum(float(e.get("cost_usd") or 0.0) for e in entries))
 
             # Judge scores: audit entries where stage has fn=judge_score
             for entry in entries:
@@ -185,6 +184,9 @@ class EvalRunner:
         violations = []
         for metric, threshold in thresholds.items():
             if metric not in metrics:
+                # A threshold whose metric could not be measured (e.g. no run produced
+                # a verdict) fails: "nothing measured" must not read as "all passed".
+                violations.append(f"{metric}: not measured (threshold {threshold})")
                 continue
             val = metrics[metric]
             if metric in self._LOWER_IS_BETTER:

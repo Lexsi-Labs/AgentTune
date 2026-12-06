@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Pillow is now `>=13.0.0,<14` (security fixes) and `pdfplumber` `<0.12`. On Colab, which ships Pillow 11.3, installing
+  AgentTune replaces it: restart the runtime afterwards.
+- `GrepTool` no longer runs its pattern through a shell; a crafted pattern could run any
+  command on the host.
+- `SQLDatabaseTool` opens its database read-only: SQLite with `mode=ro` (a missing file is an error,
+  not a new empty database). PostgreSQL and MySQL sessions are set read-only too, but a statement can
+  undo that default, so connect with a database role that can only read; on those two backends the
+  statement check is also stricter (no extra semicolon, dollar quote, backslash, `#`, `--` or block comment, and no server-file or dynamic-SQL functions). The query action (and
+  every tool built on it: `query`, `make_query_tool`, FinQA's `query_finqa_tables`) also only accepts
+  a single read-only `SELECT`/`WITH` statement. `db_uri` is set when the tool is built and is no
+  longer a parameter of `execute()`, so it is not part of the tool schema the model sees. The setup
+  actions `build_enron_db`, `build_finqa_db` and `create_from_dataset` are no longer in the
+  model-facing schema or callable through `execute()`; call the Python methods instead.
+- `SQLDatabaseTool(..., read_only_role=True)`: the query action refuses to run on a database other than
+  SQLite until you say the connection uses a role that can only read. A statement check cannot cover every
+  dialect, so on PostgreSQL and MySQL the role is the guard and the check is a second layer.
+- `asteval` is now `>=1.0.9`, so an old install no longer keeps known sandbox escapes.
+- `multi_agent.router` in a trainer YAML is evaluated with `asteval` instead of `eval()`:
+  documented expressions still work, imports and dunder access don't.
+- `trust_remote_code` is now off by default in `ModelConfig` (SFT), `EvalConfig`, the
+  Qwen3 embedding wrapper, and the dataset access check. Pass `trust_remote_code=True` for
+  model repos that need it.
+
 ### Added
 
 - `result_match_reward(..., gold_sql=..., db_paths=...)`, both optional dataset columns:
@@ -33,9 +58,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   look-around query after the answer no longer turns +2.0 into -1.0 (#20).
 - `ToolRegistry.auto_register_builtins()` skips names that are already registered instead of
   overwriting them, and `get()` no longer calls it.
+- `create_agentic_trainer` and `create_rag_trainer` default to `backend="trl"`.
+  `backend="auto"` (Unsloth when importable) is still available, but opt-in.
+- `DeploymentGate.evaluate_decision` blocks the deploy when the test set is empty, instead
+  of approving a model it never scored.
+- `EvalRunner` counts a run with no verdict as wrong, and a threshold whose metric could
+  not be measured is a violation, so a crashing pipeline no longer passes CI.
+- Audit entries log the pipeline's real input in `input` (the prompt template moves to
+  `prompt_template`). `DeploymentGate` test sets and `training_bridge` SFT/BCO examples built
+  from the audit log now see the actual cases.
+- `Project.evaluate` defaults to the new `final_answer_match`, which scores only the agent's
+  final answer (the last `finish` call's `answer`, or its last text), comparing case-,
+  whitespace- and punctuation-insensitively and numbers by value. The old default,
+  `answer_match`, gave 1.0 whenever any tool result contained the expected text: an agent
+  that computed 5 and then answered "7" or "I don't know" scored full marks, and "15"
+  matched "5". `answer_match` is still exported; pass `scorer=answer_match` for the old
+  behaviour. `final_answer(log)` returns the final answer itself.
+- Development status classifier: Beta.
 
 ### Fixed
 
+- Multi-turn tool rollouts: the ids added to `completion_ids` after each tool step are now the
+  chat template's own (the rest of the model's turn, the tool or folded user turns with their
+  markers, the next generation prompt) instead of the bare `str(result)` of each call. Before,
+  the trainer scored the turn after a tool call in a context it was never sampled from, which
+  skews the loss and, under vLLM, the importance-sampling ratios. These ids stay out of the
+  loss (`env_mask` 0); masked segments are longer than before. The user turns added by
+  `force_action_on_stall` and `force_final_answer` are still not in `completion_ids`. If the
+  template cannot render the tool turn, the rollout warns and adds the bare results as before (#25).
+  RLOO and DPO do not read `env_mask`, so they now train on the added template markers as well as the results.
 - Chat templates that ignore `tools` (Tiny Aya, Aya Expanse, North, Gemma 3): rollouts fold tool
   results into user turns for the model, and reward functions got that folded conversation, with
   no `"tool"` turn. `result_match_reward` scored every rollout -1.0, `structure_reward` scored every
@@ -85,6 +136,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `conversations` the agentic trainers pass, and parse JSON-string tool-call `arguments`. They read
   only `completions`, which holds the assistant text, so in training they never saw a query or a
   tool result (`query_reward` was always -1.5, `structure_reward` always 0.0).
+- SQL `reward_correct_answer` paid 1.5 when any number in the completion matched `answer`, so
+  "41, 42 or 43" and `0;1;2;...;999` (one word, so also concise) scored like "42". It now reads
+  the last number of the final reply. A number joined to the word or number before it
+  (`ORD-1003`, `SKU-C91`, `orders_2023`) or inside a hyphenated date or range (`2026-09-03`,
+  `40-44`) is not read, so `3 units short on ORD-1003` reads 3; a unit after a number is
+  (`12GB` reads 12). Other numbers after the answer are read as the answer: `42 units, reorder
+  point 1000`, `ticket #4418`, `due Sep 3, 2026`.
+- In agentic GRPO, `completions` is the decoded `completion_ids`: every turn plus the raw tool
+  output, as one message. So a number the tool returned counted as the answer, a long tool result
+  made the reply "not concise", and markdown or `*no*` in tool output was scored as the reply's.
+  `reward_correct_answer`, `reward_concise_answer`, `correctness_reward`, `sql_format_reward`,
+  `answer_correctness_reward` and `finqa_answer_correctness_reward` now read the last assistant
+  turn from the rollout's `conversations` when the trainer passes it (agentic GRPO does; RLOO and
+  PPO do not). A dataset column named `conversations` is not read as the reply.
+- `reward_concise_answer` gives 0.0, not 0.3, when there is no final reply.
+- `answer_correctness_reward` gave 0.5 to an empty answer (`""` is a substring of every gold), to a
+  sub-word fragment (`a` for `Paris`), to a list of candidates (`Paris or Lyon or Marseille`) and
+  to a stop word of a long gold (`the`), and 0.5 or 1.0 to every answer when no gold was passed.
+  Partial credit now needs one answer to contain the other as whole words and be at most twice as
+  long. A list then pays only when the gold has at least as many words as the rest of the list,
+  so at most two of its candidates can pay, and listing never beats committing to the likelier
+  one (0.5 x (p1 + p2) <= max(p1, p2)). An empty answer or no gold (`None`) scores 0.0. Partial credit is gone for an answer inside a sentence (`The answer is
+  Paris`, or a reply without `<answer>` more than twice the gold's length), for a short answer to
+  a long gold (`Roosevelt` for `Franklin D. Roosevelt`), across inflections (`apple`/`apples`) and
+  in scripts without spaces (`北京`/`北京市`). The same applies to the text path of
+  `finqa_answer_correctness_reward`.
+- `finqa_answer_correctness_reward` matched every number in `<answer>` against the gold, so a list
+  of candidates or a spray of numbers scored 1.0. It now reads the first number in `<answer>`, as
+  `numerical_match_reward` does; an answer that opens with another number (`In 2009, revenue grew
+  14.1%`) reads that one.
+- `DeploymentGate.apply_decision` crashed with `TypeError` on every approved deploy that
+  used the default deploy function (wrong argument name for `deploy_trained_model`).
+- `hybrid_prm_reward` scored 1.0 for no tool use and 0.0 for any tool use (tool calls
+  without a schema counted as invalid), sent an unused judge request every step, and
+  returned all zeros inside a running event loop (Jupyter, Colab). TAC no longer scores
+  calls it has no schema for; pass `tool_schemas=` to check arguments and flag
+  hallucinated tools.
+- `train_grpo.py --hub_private` could not be turned off; use `--no-hub_private`.
+- `EvalRunner` counts a run that has audit entries as measured even when its cost is 0.0, so a
+  `cost_per_decision` threshold no longer fails every run on a local model.
+- `FullClosedLoop` rebuilds its gate test set when it was empty at construction and runs have
+  accumulated since, instead of blocking every deploy for the life of the object.
+- The production-compositions guide says again that a configuration file is code: a `training.tools`
+  entry of `type: custom` imports and constructs the class it names.
 
 ## [1.1.0] - 2026-09-28
 

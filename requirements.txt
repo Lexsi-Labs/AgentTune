@@ -33,7 +33,7 @@ huggingface-hub>=0.17.0
 tqdm>=4.64.0
 psutil>=5.9.0
 litellm
-asteval
+asteval>=1.0.9
 
 # Agentic graph spine (langgraph is a hard base dependency, not optional — see pyproject.toml)
 langgraph>=0.2
@@ -64,8 +64,8 @@ websockets>=15.0.1
 wandb>=0.15.0
 tensorboard>=2.12.0
 matplotlib>=3.5.0
-# Colab ships pillow 11.3; 12.x Python over its 11.3 binary breaks (see pyproject.toml).
-pillow>=11.3.0,<12
+# >=13.0.0 for security fixes; on Colab restart the runtime after installing (see pyproject.toml).
+pillow>=13.0.0,<14
 
 # Evaluation metrics
 evaluate>=0.4.0
@@ -80,7 +80,7 @@ langchain-text-splitters>=0.3.0
 beautifulsoup4>=4.12.0
 python-docx>=1.0.0
 python-pptx>=0.6.23
-pdfplumber>=0.10.0,<0.11.10
+pdfplumber>=0.10.0,<0.12
 pyarrow>=14.0.0
 networkx>=3.0
 groq>=0.9.0

@@ -1,7 +1,9 @@
 import ast
 import logging
+import re
 import sqlite3
 from pathlib import Path
+from urllib.parse import quote
 
 import pandas as pd
 from langchain_community.tools.sql_database.tool import (
@@ -15,44 +17,176 @@ from ..base import BaseTool, ToolResult
 
 logger = logging.getLogger(__name__)
 
+# Statements the model may run through `sql_db_query`. Anything else (INSERT, DROP,
+# ATTACH, PRAGMA, ...) is refused: the query tool is documented as read-only, and during
+# RL training one rollout's DROP TABLE would corrupt the database for every later one.
+_READ_ONLY_FIRST_WORDS = {"SELECT", "WITH", "EXPLAIN", "VALUES"}
+_WRITE_KEYWORDS = re.compile(
+    r"\b(INTO|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE(?!\s*\()|ATTACH|DETACH|PRAGMA|VACUUM|"
+    r"REINDEX|TRUNCATE|GRANT|REVOKE|MERGE|UPSERT|COPY|CALL|EXEC|EXECUTE)\b",
+    re.IGNORECASE,
+)
+
+
+_NON_CODE = re.compile(
+    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL
+)
+
+
+# Constructs whose meaning differs between SQL dialects, so a pattern written for one reads another
+# dialect's statement wrongly: a second statement, dollar-quoted strings, backslash escapes, `#`
+# and `--` comments (MySQL needs a space after it, others do not), Unicode-escaped names (`U&`) and
+# quoted function names (`"f"(`), and block comments (MySQL runs `/*! ... */`, MariaDB `/*M! ... */`). For PostgreSQL and
+# MySQL a query that uses any of them is refused instead of parsed.
+_DIALECT_SENSITIVE = re.compile(r"[\\$#]|/\*|--|\bU&|\bUESCAPE\b|\"\s*\(", re.IGNORECASE)
+# Functions that read server files, run other SQL or reach other servers. `INTO OUTFILE` and `COPY`
+# are already refused above. A name list is never complete: it is a second layer, and the database
+# role is what must not have these rights.
+_FILE_ACCESS = re.compile(
+    r"\b(LOAD_FILE|PG_READ_\w*|PG_LS_\w*|PG_STAT_\w*|PG_FILE_\w*|LO_\w+|\w*_TO_XML\w*|DBLINK\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def check_read_only_sql(sql: str, strict: bool = False) -> str | None:
+    """Return an error message if ``sql`` is not a single read-only statement, else None.
+
+    ``strict`` is for databases other than SQLite: it also refuses a semicolon before the end,
+    dollar quotes, backslashes, ``#`` and any block comment, because those read differently per
+    dialect, and the functions that read server files.
+    """
+    if strict:
+        body = sql.rstrip().rstrip(";")
+        if ";" in body or _DIALECT_SENSITIVE.search(body):
+            return (
+                "Only a single plain read-only statement is allowed on this database "
+                "(no extra semicolons, dollar quotes, backslashes, '#' or block comments)."
+            )
+        if _FILE_ACCESS.search(body):
+            return "Functions that read server files, run other SQL or reach other servers are not allowed."
+    # Drop string literals, quoted identifiers and comments before looking at keywords,
+    # so `WHERE note = 'drop table'` or a column named "update" is not refused.
+    # One left-to-right pass, so a quote inside a comment is not read as a string start
+    # (and the reverse). An unterminated /* comment runs to the end, as SQLite reads it.
+    stripped = _NON_CODE.sub(lambda m: "''" if m.group(0)[0] in "'\"`[" else " ", sql)
+    statements = [part.strip() for part in stripped.split(";") if part.strip()]
+    if not statements:
+        return "Empty SQL query."
+    if len(statements) > 1:
+        return "Only one SQL statement per query is allowed."
+    first = statements[0].split(None, 1)[0].upper()
+    if first not in _READ_ONLY_FIRST_WORDS:
+        return f"Only read-only queries (SELECT/WITH) are allowed, got '{first}'."
+    match = _WRITE_KEYWORDS.search(statements[0])
+    if match:
+        return f"Only read-only queries are allowed; found '{match.group(0).upper()}'."
+    return None
+
+
+def _read_only_uri(path: str) -> str:
+    """``file:`` URI that opens a SQLite file read-only and never creates it."""
+    return f"file:{quote(path, safe='/')}?mode=ro"
+
+
+def _read_only_engine(uri: str):
+    """SQLAlchemy engine whose connections cannot write.
+
+    The keyword check in ``check_read_only_sql`` is a second layer: a regular expression
+    cannot cover every SQL dialect, so the connection itself is what stops a write.
+
+    * SQLite: the file is opened with ``mode=ro``, so any write fails and a missing file
+      is an error instead of a new empty database.
+    * PostgreSQL: every transaction is read-only (``postgresql_readonly``).
+    * MySQL and MariaDB: each session starts ``READ ONLY``.
+    * Other backends: not enforced here.
+
+    For PostgreSQL and MySQL these are defaults a statement can undo, so they are not a
+    guarantee. Connect with a database role that can only read, and keep it without file
+    privileges. ``check_read_only_sql(strict=True)`` runs on these backends and refuses the
+    constructs that give a statement a second meaning.
+    """
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.engine import make_url
+
+    url = make_url(uri)
+    backend = url.get_backend_name()
+    if backend == "sqlite":
+        path = url.database
+        if not path or path == ":memory:":
+            return create_engine(uri)
+        return create_engine(
+            "sqlite://",
+            creator=lambda: sqlite3.connect(
+                _read_only_uri(path), uri=True, check_same_thread=False
+            ),
+        )
+    if backend == "postgresql":
+        return create_engine(uri, execution_options={"postgresql_readonly": True})
+    engine = create_engine(uri)
+    if backend in ("mysql", "mariadb"):
+
+        @event.listens_for(engine, "connect")
+        def _session_read_only(dbapi_conn, _record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("SET SESSION TRANSACTION READ ONLY")
+            cursor.close()
+
+    else:
+        logger.warning(
+            "SQLDatabaseTool: %s connections are not forced read-only. Give the database "
+            "user read-only rights.",
+            backend,
+        )
+    return engine
+
 
 class SQLDatabaseTool(BaseTool):
     name = "sql_database"
     description = (
         "Query and inspect a SQL database. Supports listing tables, viewing schemas, "
-        "executing queries, creating a database from a HuggingFace dataset, and "
-        "email-specific actions: build_enron_db, search_inbox, read_email, list_senders."
+        "executing read-only queries, and email-specific actions: search_inbox, "
+        "read_email, list_senders."
     )
 
-    def __init__(self, db_uri: str | None = None):
+    def __init__(self, db_uri: str | None = None, read_only_role: bool = False):
         """
         Args:
             db_uri: SQLAlchemy URI set once at construction.
                     e.g. "sqlite:///enron.db" or "postgresql://user:pass@host/db"
                     Never needs to be passed again after this.
+            read_only_role: Say that a database other than SQLite is reached with a role that
+                    can only read, with no file or dynamic-SQL rights. Without it, the query
+                    action refuses to run on those databases: the statement check is not
+                    enough on its own there. SQLite needs nothing, it is opened read-only.
         """
         self.db_uri = db_uri
+        self.read_only_role = read_only_role
         self._db = None  # lazy-loaded LangChain SQLDatabase instance
+        self._db_uri_cached: str | None = None  # uri that self._db was built from
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
-    def _resolve_uri(self, db_uri: str | None = None) -> str:
-        """Instance uri wins unless an explicit override is passed."""
-        uri = db_uri or self.db_uri
+    def _resolve_uri(self) -> str:
+        """The uri set at construction. A call cannot change it."""
+        uri = self.db_uri
         if not uri:
             raise ValueError(
                 "No db_uri set. Pass it at construction: SQLDatabaseTool('sqlite:///mydb.db')"
             )
         return uri
 
-    def _get_db(self, db_uri: str | None = None) -> SQLDatabase:
-        """
-        Return a cached LangChain SQLDatabase.
-        Re-creates only if an explicit override uri differs from the cached one.
-        """
-        uri = self._resolve_uri(db_uri)
-        if self._db is None or uri != self.db_uri:
-            self._db = SQLDatabase.from_uri(uri)
+    def _strict_sql_check(self) -> bool:
+        """True for every backend except SQLite (see ``check_read_only_sql``)."""
+        from sqlalchemy.engine import make_url
+
+        return make_url(self._resolve_uri()).get_backend_name() != "sqlite"
+
+    def _get_db(self) -> SQLDatabase:
+        """Return the cached LangChain SQLDatabase, built on a read-only engine."""
+        uri = self._resolve_uri()
+        if self._db is None or uri != self._db_uri_cached:
+            self._db = SQLDatabase(_read_only_engine(uri))
+            self._db_uri_cached = uri
         return self._db
 
     def _parse_output(self, raw):
@@ -66,16 +200,18 @@ class SQLDatabaseTool(BaseTool):
                 pass
         return raw
 
-    def _sqlite_path(self, db_uri: str | None = None) -> str:
+    def _sqlite_path(self) -> str:
         """Extract the file path from a sqlite:/// URI."""
-        uri = self._resolve_uri(db_uri)
+        uri = self._resolve_uri()
         if not uri.startswith("sqlite:///"):
             raise ValueError(f"This action requires a sqlite:/// URI, got: {uri}")
         return uri.replace("sqlite:///", "")
 
     def _conn(self) -> sqlite3.Connection:
-        """Open a raw sqlite3 connection to the instance db."""
-        return sqlite3.connect(self._sqlite_path(), check_same_thread=False)
+        """Open a read-only sqlite3 connection to the instance db (for the email reads)."""
+        return sqlite3.connect(
+            _read_only_uri(self._sqlite_path()), uri=True, check_same_thread=False
+        )
 
     # ── Parameters schema ─────────────────────────────────────────────────────
 
@@ -90,10 +226,9 @@ class SQLDatabaseTool(BaseTool):
                         "sql_db_list_tables",
                         "sql_db_schema",
                         "sql_db_query",
-                        "create_from_dataset",
-                        # Email / Enron actions
-                        "build_finqa_db",
-                        "build_enron_db",
+                        # Email actions. Setup actions (create_from_dataset,
+                        # build_finqa_db, build_enron_db) are Python methods only:
+                        # they overwrite the database, so the model can't call them.
                         "search_inbox",
                         "read_email",
                         "list_senders",
@@ -105,26 +240,9 @@ class SQLDatabaseTool(BaseTool):
                     "description": (
                         "- sql_db_list_tables : leave empty.\n"
                         "- sql_db_schema      : comma-separated table names.\n"
-                        "- sql_db_query       : SQL query string.\n"
-                        "- create_from_dataset: HuggingFace dataset name."
+                        "- sql_db_query       : a single read-only SELECT query."
                     ),
                     "default": "",
-                },
-                "table_name": {
-                    "type": "string",
-                    "description": "Table name when creating from dataset. Defaults to 'data'.",
-                    "default": "data",
-                },
-                "split": {
-                    "type": "string",
-                    "description": "Dataset split. Defaults to 'train'.",
-                    "default": "train",
-                },
-                # build_enron_db params
-                "max_rows": {
-                    "type": "integer",
-                    "description": "Max rows to load when building the Enron DB (0 = all). Defaults to 50000.",
-                    "default": 50_000,
                 },
                 # search_inbox params
                 "inbox": {
@@ -285,7 +403,15 @@ class SQLDatabaseTool(BaseTool):
             tool = SQLDatabaseTool("sqlite:///finqa.db")
             tool.build_finqa_db(tables_root="data/data/company_tables")
         """
-        return self.execute(action="build_finqa_db", tables_root=tables_root)
+        try:
+            return self._build_finqa_db(db_path=self._sqlite_path(), tables_root=Path(tables_root))
+        except Exception as e:
+            return ToolResult(success=False, output=None, error=str(e))
+
+    # Setup actions overwrite the database. They are reachable only through the Python
+    # methods (build_enron_db / build_finqa_db / create_from_dataset), never through
+    # execute(), which is what the model calls.
+    _SETUP_ACTIONS = ("build_enron_db", "build_finqa_db", "create_from_dataset")
 
     def execute(
         self,
@@ -293,7 +419,6 @@ class SQLDatabaseTool(BaseTool):
         input: str = "",
         table_name: str = "data",
         split: str = "train",
-        db_uri: str | None = None,
         tables_root: str = "data/data/company_tables",
         # Email / Enron params
         max_rows: int = 50_000,
@@ -310,16 +435,29 @@ class SQLDatabaseTool(BaseTool):
         """
         Execute any supported action against the database.
 
-        db_uri is optional — uses the instance uri set at construction.
+        The database is the one set at construction. A call cannot name another one, and
+        the connection is read-only (see ``_read_only_engine``).
         """
         try:
-            uri = self._resolve_uri(db_uri)
+            if action in self._SETUP_ACTIONS:
+                return ToolResult(
+                    success=False,
+                    output=None,
+                    error=(
+                        f"'{action}' is a setup action and can't be called as a tool. "
+                        f"Call SQLDatabaseTool.{action}(...) from Python instead."
+                    ),
+                )
 
-            # ── Email: build Enron database ───────────────────────────────
-            if action == "build_enron_db":
-                return self._build_enron_db(
-                    db_path=self._sqlite_path(uri),
-                    max_rows=max_rows,
+            self._resolve_uri()  # fail early when no database is configured
+            if action == "sql_db_query" and self._strict_sql_check() and not self.read_only_role:
+                return ToolResult(
+                    success=False,
+                    output=None,
+                    error=(
+                        "Queries on a database other than SQLite need a read-only database role. "
+                        "Connect with one and build the tool with read_only_role=True."
+                    ),
                 )
 
             # ── Email: FTS5-backed search/read actions ────────────────────
@@ -352,24 +490,8 @@ class SQLDatabaseTool(BaseTool):
                     output=self.list_senders(min_emails=min_emails),
                 )
 
-            # ── Generic: create from HuggingFace dataset ──────────────────
-            if action == "create_from_dataset":
-                return self._create_from_dataset(
-                    dataset_name=input,
-                    db_uri=uri,
-                    table_name=table_name,
-                    split=split,
-                )
-
-            if action == "build_finqa_db":
-                # tables_root = kwargs.get("tables_root", "data/data/company_tables")
-                return self._build_finqa_db(
-                    db_path=self._sqlite_path(uri),
-                    tables_root=Path(tables_root),
-                )
-
             # ── Generic: LangChain SQL tools ──────────────────────────────
-            db = self._get_db(uri)
+            db = self._get_db()
             tools = {
                 "sql_db_list_tables": ListSQLDatabaseTool(db=db),
                 "sql_db_schema": InfoSQLDatabaseTool(db=db),
@@ -382,9 +504,14 @@ class SQLDatabaseTool(BaseTool):
                     output=None,
                     error=(
                         f"Unknown action '{action}'. "
-                        f"Available: {list(tools.keys()) + ['build_enron_db', 'search_inbox', 'read_email', 'list_senders']}"
+                        f"Available: {list(tools.keys()) + ['search_inbox', 'read_email', 'list_senders']}"
                     ),
                 )
+
+            if action == "sql_db_query":
+                problem = check_read_only_sql(input, strict=self._strict_sql_check())
+                if problem:
+                    return ToolResult(success=False, output=None, error=problem)
 
             raw = tools[action].run(input)
             return ToolResult(success=True, output=self._parse_output(raw))
@@ -782,7 +909,10 @@ class SQLDatabaseTool(BaseTool):
             tool = SQLDatabaseTool("sqlite:///enron.db")
             tool.build_enron_db(max_rows=50_000)
         """
-        return self.execute(action="build_enron_db", max_rows=max_rows)
+        try:
+            return self._build_enron_db(db_path=self._sqlite_path(), max_rows=max_rows)
+        except Exception as e:
+            return ToolResult(success=False, output=None, error=str(e))
 
     def create_from_dataset(
         self,
@@ -797,12 +927,15 @@ class SQLDatabaseTool(BaseTool):
             tool = SQLDatabaseTool("sqlite:///biogrid.db")
             tool.create_from_dataset("qgallouedec/biogrid", table_name="interactions")
         """
-        return self.execute(
-            action="create_from_dataset",
-            input=dataset_name,
-            table_name=table_name,
-            split=split,
-        )
+        try:
+            return self._create_from_dataset(
+                dataset_name=dataset_name,
+                db_uri=self._resolve_uri(),
+                table_name=table_name,
+                split=split,
+            )
+        except Exception as e:
+            return ToolResult(success=False, output=None, error=str(e))
 
     def list_tables(self) -> ToolResult:
         """List all tables in the database."""

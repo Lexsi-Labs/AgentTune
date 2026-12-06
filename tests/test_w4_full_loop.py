@@ -411,8 +411,9 @@ async def test_trajectory_signal_feeds_gate_and_diversity(tmp_path):
         gate_cfg=GateConfig(min_test_samples=1, trajectory_regression_tol=0.05),
     )
     # Tie task accuracy (both models score equally), so only the trajectory
-    # signal decides. Empty test set → task scores both 0.0 → tied.
-    loop.test_set = []
+    # signal decides. One case both models get wrong → task scores both 0.0 → tied.
+    # (An empty test set would be blocked outright; see test_empty_test_set_blocks.)
+    loop.test_set = [{"pipeline_id": "tie", "input_text": "probe", "expected_verdict": "NEITHER"}]
 
     # Pre-submit examples so the trigger fires deterministically — this test
     # is about the gate+diversity signal, not the ingest path.

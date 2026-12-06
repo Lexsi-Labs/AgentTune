@@ -94,7 +94,10 @@ class AuditWriter:
             "stage_type": stage["type"],
             "iteration": state.stage_iterations.get(stage["id"], 1),
             # I/O
-            "input": stage.get("prompt"),
+            # The pipeline's real input. Readers replay it (DeploymentGate) or train on
+            # it (training_bridge), so it must not be the un-filled prompt template.
+            "input": state.input_text,
+            "prompt_template": stage.get("prompt"),
             "output": result.get("output"),
             "latency_ms": result.get("latency_ms"),
             "cost_usd": result.get("cost_usd"),

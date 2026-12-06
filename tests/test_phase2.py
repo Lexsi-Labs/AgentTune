@@ -728,10 +728,31 @@ class TestEvalRunner:
         er = self._er(tmp_path, thresholds={"accuracy": 0.8})
         assert er._check_thresholds({"accuracy": 0.95}) == []
 
-    def test_metric_absent_from_results_is_skipped(self, tmp_path):
+    def test_metric_absent_from_results_is_a_violation(self, tmp_path):
         er = self._er(tmp_path, thresholds={"accuracy": 0.9})
-        # accuracy not in metrics → no violation raised
-        assert er._check_thresholds({"latency_p95": 100}) == []
+        # accuracy not measured (e.g. every run crashed) → must not read as a pass
+        violations = er._check_thresholds({"latency_p95": 100})
+        assert violations == ["accuracy: not measured (threshold 0.9)"]
+
+    def test_zero_cost_run_is_measured(self, tmp_path):
+        er = self._er(tmp_path, thresholds={"cost_per_decision": 0.1})
+        er._index_audit = lambda path, ids: {"p1": [{"cost_usd": 0.0}]}
+        ok = MagicMock(pipeline_id="p1", verdict="APPROVE", elapsed_seconds=1)
+        metrics = er._compute_metrics([{"state": ok}], "unused")
+        assert er._check_thresholds(metrics) == []
+
+    def test_run_without_verdict_counts_as_wrong(self, tmp_path):
+        er = self._er(tmp_path)
+        ok = MagicMock(pipeline_id="p1", verdict="APPROVE", elapsed_seconds=0)
+        crashed = MagicMock(pipeline_id="p2", verdict=None, elapsed_seconds=0)
+        metrics = er._compute_metrics(
+            [
+                {"state": ok, "expected_verdict": "APPROVE"},
+                {"state": crashed, "expected_verdict": "APPROVE"},
+            ],
+            str(tmp_path / "missing_audit.jsonl"),
+        )
+        assert metrics["accuracy"] == 0.5
 
     @pytest.mark.asyncio
     async def test_full_run_violation_sets_passed_false(self, tmp_path):
