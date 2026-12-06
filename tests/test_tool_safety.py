@@ -157,6 +157,9 @@ def test_path_with_spaces_and_special_characters_still_opens(tmp_path):
         "SELECT query_to_xml('select 1', true, true, '')",
         "SELECT * FROM dblink('host=x', 'select 1') AS t(a int)",
         "SELECT pg_ls_dir('.')",
+        "SELECT U&\"pg\\005f_read_file\"('/x')",
+        "SELECT \"pg_read_file\"('/x')",
+        "SELECT 1 UESCAPE '!'",
     ],
 )
 def test_strict_check_refuses_dialect_sensitive_text(sql):

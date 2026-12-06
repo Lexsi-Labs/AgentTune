@@ -35,9 +35,10 @@ _NON_CODE = re.compile(
 
 # Constructs whose meaning differs between SQL dialects, so a pattern written for one reads another
 # dialect's statement wrongly: a second statement, dollar-quoted strings, backslash escapes, `#`
-# and `--` comments (MySQL needs a space after it, others do not) and block comments (MySQL runs `/*! ... */`, MariaDB `/*M! ... */`). For PostgreSQL and
+# and `--` comments (MySQL needs a space after it, others do not), Unicode-escaped names (`U&`) and
+# quoted function names (`"f"(`), and block comments (MySQL runs `/*! ... */`, MariaDB `/*M! ... */`). For PostgreSQL and
 # MySQL a query that uses any of them is refused instead of parsed.
-_DIALECT_SENSITIVE = re.compile(r"[\\$#]|/\*|--")
+_DIALECT_SENSITIVE = re.compile(r"[\\$#]|/\*|--|\bU&|\bUESCAPE\b|\"\s*\(", re.IGNORECASE)
 # Functions that read server files, run other SQL or reach other servers. `INTO OUTFILE` and `COPY`
 # are already refused above. A name list is never complete: it is a second layer, and the database
 # role is what must not have these rights.
