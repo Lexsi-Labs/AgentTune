@@ -35,12 +35,14 @@ _NON_CODE = re.compile(
 
 # Constructs whose meaning differs between SQL dialects, so a pattern written for one reads another
 # dialect's statement wrongly: a second statement, dollar-quoted strings, backslash escapes, `#`
-# comments and block comments (MySQL runs `/*! ... */`, MariaDB `/*M! ... */`). For PostgreSQL and
+# and `--` comments (MySQL needs a space after it, others do not) and block comments (MySQL runs `/*! ... */`, MariaDB `/*M! ... */`). For PostgreSQL and
 # MySQL a query that uses any of them is refused instead of parsed.
-_DIALECT_SENSITIVE = re.compile(r"[\\$#]|/\*")
-# Functions that read or write server files. `INTO OUTFILE` and `COPY` are already refused above.
+_DIALECT_SENSITIVE = re.compile(r"[\\$#]|/\*|--")
+# Functions that read server files, run other SQL or reach other servers. `INTO OUTFILE` and `COPY`
+# are already refused above. A name list is never complete: it is a second layer, and the database
+# role is what must not have these rights.
 _FILE_ACCESS = re.compile(
-    r"\b(LOAD_FILE|PG_READ_FILE|PG_READ_BINARY_FILE|PG_LS_DIR|PG_STAT_FILE|LO_IMPORT|LO_EXPORT)\b",
+    r"\b(LOAD_FILE|PG_READ_\w*|PG_LS_\w*|PG_STAT_\w*|PG_FILE_\w*|LO_\w+|\w*_TO_XML\w*|DBLINK\w*)\b",
     re.IGNORECASE,
 )
 
@@ -60,7 +62,7 @@ def check_read_only_sql(sql: str, strict: bool = False) -> str | None:
                 "(no extra semicolons, dollar quotes, backslashes, '#' or block comments)."
             )
         if _FILE_ACCESS.search(body):
-            return "Functions that read or write server files are not allowed."
+            return "Functions that read server files, run other SQL or reach other servers are not allowed."
     # Drop string literals, quoted identifiers and comments before looking at keywords,
     # so `WHERE note = 'drop table'` or a column named "update" is not refused.
     # One left-to-right pass, so a quote inside a comment is not read as a string start
@@ -145,14 +147,19 @@ class SQLDatabaseTool(BaseTool):
         "read_email, list_senders."
     )
 
-    def __init__(self, db_uri: str | None = None):
+    def __init__(self, db_uri: str | None = None, read_only_role: bool = False):
         """
         Args:
             db_uri: SQLAlchemy URI set once at construction.
                     e.g. "sqlite:///enron.db" or "postgresql://user:pass@host/db"
                     Never needs to be passed again after this.
+            read_only_role: Say that a database other than SQLite is reached with a role that
+                    can only read, with no file or dynamic-SQL rights. Without it, the query
+                    action refuses to run on those databases: the statement check is not
+                    enough on its own there. SQLite needs nothing, it is opened read-only.
         """
         self.db_uri = db_uri
+        self.read_only_role = read_only_role
         self._db = None  # lazy-loaded LangChain SQLDatabase instance
         self._db_uri_cached: str | None = None  # uri that self._db was built from
 
@@ -442,6 +449,15 @@ class SQLDatabaseTool(BaseTool):
                 )
 
             self._resolve_uri()  # fail early when no database is configured
+            if action == "sql_db_query" and self._strict_sql_check() and not self.read_only_role:
+                return ToolResult(
+                    success=False,
+                    output=None,
+                    error=(
+                        "Queries on a database other than SQLite need a read-only database role. "
+                        "Connect with one and build the tool with read_only_role=True."
+                    ),
+                )
 
             # ── Email: FTS5-backed search/read actions ────────────────────
             if action == "search_inbox":

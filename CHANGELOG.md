@@ -16,12 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SQLDatabaseTool` opens its database read-only: SQLite with `mode=ro` (a missing file is an error,
   not a new empty database). PostgreSQL and MySQL sessions are set read-only too, but a statement can
   undo that default, so connect with a database role that can only read; on those two backends the
-  statement check is also stricter (no extra semicolon, dollar quote, backslash, `#` or block comment, and no server-file functions). The query action (and
+  statement check is also stricter (no extra semicolon, dollar quote, backslash, `#`, `--` or block comment, and no server-file or dynamic-SQL functions). The query action (and
   every tool built on it: `query`, `make_query_tool`, FinQA's `query_finqa_tables`) also only accepts
   a single read-only `SELECT`/`WITH` statement. `db_uri` is set when the tool is built and is no
   longer a parameter of `execute()`, so it is not part of the tool schema the model sees. The setup
   actions `build_enron_db`, `build_finqa_db` and `create_from_dataset` are no longer in the
   model-facing schema or callable through `execute()`; call the Python methods instead.
+- `SQLDatabaseTool(..., read_only_role=True)`: the query action refuses to run on a database other than
+  SQLite until you say the connection uses a role that can only read. A statement check cannot cover every
+  dialect, so on PostgreSQL and MySQL the role is the guard and the check is a second layer.
 - `asteval` is now `>=1.0.9`, so an old install no longer keeps known sandbox escapes.
 - `multi_agent.router` in a trainer YAML is evaluated with `asteval` instead of `eval()`:
   documented expressions still work, imports and dunder access don't.

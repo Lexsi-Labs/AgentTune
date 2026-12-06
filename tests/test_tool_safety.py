@@ -153,6 +153,10 @@ def test_path_with_spaces_and_special_characters_still_opens(tmp_path):
         "SELECT 1 /* plain comment */",
         "SELECT LOAD_FILE('/etc/passwd')",
         "SELECT pg_read_file('/etc/passwd')",
+        "SELECT 1 --x",
+        "SELECT query_to_xml('select 1', true, true, '')",
+        "SELECT * FROM dblink('host=x', 'select 1') AS t(a int)",
+        "SELECT pg_ls_dir('.')",
     ],
 )
 def test_strict_check_refuses_dialect_sensitive_text(sql):
@@ -164,3 +168,9 @@ def test_strict_check_refuses_dialect_sensitive_text(sql):
 )
 def test_strict_check_allows_plain_reads(sql):
     assert check_read_only_sql(sql, strict=True) is None
+
+
+def test_non_sqlite_queries_need_a_stated_read_only_role():
+    tool = SQLDatabaseTool("postgresql://user:pass@localhost/db")
+    result = tool.execute(action="sql_db_query", input="SELECT 1")
+    assert not result.success and "read-only database role" in result.error
