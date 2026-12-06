@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Pillow is now `>=13.0.0,<14` (security fixes) and `pdfplumber` `<0.12`. On Colab, which ships Pillow 11.3, installing
   AgentTune replaces it: restart the runtime afterwards.
+- `GrepTool` no longer runs its pattern through a shell; a crafted pattern could run any
+  command on the host.
+- `SQLDatabaseTool` opens its database read-only: SQLite with `mode=ro` (a missing file is an error,
+  not a new empty database), and PostgreSQL and MySQL sessions as read-only. The query action (and
+  every tool built on it: `query`, `make_query_tool`, FinQA's `query_finqa_tables`) also only accepts
+  a single read-only `SELECT`/`WITH` statement. `db_uri` is set when the tool is built and is no
+  longer a parameter of `execute()`, so it is not part of the tool schema the model sees. The setup
+  actions `build_enron_db`, `build_finqa_db` and `create_from_dataset` are no longer in the
+  model-facing schema or callable through `execute()`; call the Python methods instead.
+- `asteval` is now `>=1.0.9`, so an old install no longer keeps known sandbox escapes.
+- `multi_agent.router` in a trainer YAML is evaluated with `asteval` instead of `eval()`:
+  documented expressions still work, imports and dunder access don't.
+- `trust_remote_code` is now off by default in `ModelConfig` (SFT), `EvalConfig`, the
+  Qwen3 embedding wrapper, and the dataset access check. Pass `trust_remote_code=True` for
+  model repos that need it.
 
 ### Added
 
@@ -38,6 +53,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   look-around query after the answer no longer turns +2.0 into -1.0 (#20).
 - `ToolRegistry.auto_register_builtins()` skips names that are already registered instead of
   overwriting them, and `get()` no longer calls it.
+- `create_agentic_trainer` and `create_rag_trainer` default to `backend="trl"`.
+  `backend="auto"` (Unsloth when importable) is still available, but opt-in.
+- `DeploymentGate.evaluate_decision` blocks the deploy when the test set is empty, instead
+  of approving a model it never scored.
+- `EvalRunner` counts a run with no verdict as wrong, and a threshold whose metric could
+  not be measured is a violation, so a crashing pipeline no longer passes CI.
+- Audit entries log the pipeline's real input in `input` (the prompt template moves to
+  `prompt_template`). `DeploymentGate` test sets and `training_bridge` SFT/BCO examples built
+  from the audit log now see the actual cases.
+- `Project.evaluate` defaults to the new `final_answer_match`, which scores only the agent's
+  final answer (the last `finish` call's `answer`, or its last text), comparing case-,
+  whitespace- and punctuation-insensitively and numbers by value. The old default,
+  `answer_match`, gave 1.0 whenever any tool result contained the expected text: an agent
+  that computed 5 and then answered "7" or "I don't know" scored full marks, and "15"
+  matched "5". `answer_match` is still exported; pass `scorer=answer_match` for the old
+  behaviour. `final_answer(log)` returns the final answer itself.
+- Development status classifier: Beta.
 
 ### Fixed
 
@@ -129,6 +161,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of candidates or a spray of numbers scored 1.0. It now reads the first number in `<answer>`, as
   `numerical_match_reward` does; an answer that opens with another number (`In 2009, revenue grew
   14.1%`) reads that one.
+- `DeploymentGate.apply_decision` crashed with `TypeError` on every approved deploy that
+  used the default deploy function (wrong argument name for `deploy_trained_model`).
+- `hybrid_prm_reward` scored 1.0 for no tool use and 0.0 for any tool use (tool calls
+  without a schema counted as invalid), sent an unused judge request every step, and
+  returned all zeros inside a running event loop (Jupyter, Colab). TAC no longer scores
+  calls it has no schema for; pass `tool_schemas=` to check arguments and flag
+  hallucinated tools.
+- `train_grpo.py --hub_private` could not be turned off; use `--no-hub_private`.
+- `EvalRunner` counts a run that has audit entries as measured even when its cost is 0.0, so a
+  `cost_per_decision` threshold no longer fails every run on a local model.
+- `FullClosedLoop` rebuilds its gate test set when it was empty at construction and runs have
+  accumulated since, instead of blocking every deploy for the life of the object.
+- The production-compositions guide says again that a configuration file is code: a `training.tools`
+  entry of `type: custom` imports and constructs the class it names.
 
 ## [1.1.0] - 2026-09-28
 

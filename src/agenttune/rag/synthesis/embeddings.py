@@ -181,6 +181,7 @@ class Qwen3Embedding06B:
         batch_size: int = 32,
         max_length: int = 2048,
         query_instruction: str = "Given a web search query, retrieve relevant passages that answer the query",
+        trust_remote_code: bool = False,
     ):
         import torch
         from transformers import AutoModel, AutoTokenizer
@@ -194,7 +195,9 @@ class Qwen3Embedding06B:
         self._model = (
             AutoModel.from_pretrained(
                 model_name,
-                trust_remote_code=True,
+                # Off by default: True runs Python code shipped in the model repo.
+                # Qwen3-Embedding is native to transformers and doesn't need it.
+                trust_remote_code=trust_remote_code,
                 torch_dtype=torch.float16 if "cuda" in device else torch.float32,
             )
             .to(device)

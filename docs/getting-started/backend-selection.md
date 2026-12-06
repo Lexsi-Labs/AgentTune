@@ -14,8 +14,9 @@ classes: `backends/trl/agentic/{grpo,dpo,ppo,rloo,bco}/agentic_*.py`. See
 
 ## Unsloth (optional, unofficial)
 
-`create_agentic_trainer` also accepts `backend="unsloth"`, or `backend="auto"` to use
-Unsloth when it's importable and fall back to TRL otherwise. Unsloth is **not** a
+The default is `backend="trl"`. `create_agentic_trainer` also accepts `backend="unsloth"`,
+or `backend="auto"` to use Unsloth when it's importable and fall back to TRL otherwise.
+`"auto"` is opt-in: having Unsloth installed never changes the default. Unsloth is **not** a
 declared dependency of AgentTune. Install it yourself if you want it:
 
 ```bash

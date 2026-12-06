@@ -974,11 +974,18 @@ producer GRPO uses) and projects each native `Trajectory` into a full-tier `Even
 `EventLog.from_trajectory` automatically. See [RL Training](rl-training.md) for that path
 end to end (it needs a real model).
 
-`.evaluate(dataset, scorer=answer_match)` runs `scorer(self.infer(item["task"]),
+`.evaluate(dataset, scorer=final_answer_match)` runs `scorer(self.infer(item["task"]),
 item.get("expected"))` for every row and returns
-`{"n", "mean_score", "scores"}`. The default `answer_match` scorer is deliberately dumb:
-substring match of `str(expected)` against any `TOOL_RESULT`/`TEXT` payload. Swap in your
-own `scorer` for anything more precise.
+`{"n", "mean_score", "scores"}`. The default `final_answer_match` scores only the agent's
+final answer: the `answer` argument of its last `finish` call (the harness's `done_tool`),
+or its last text if it never calls one. It ignores case, surrounding whitespace and trailing
+punctuation, and compares numbers by value (`"5.0"` matches `5`). Intermediate tool output
+never counts, and an episode with no final answer scores 0.0.
+
+The older `answer_match` is still exported, but it is loose: it gives 1.0 if `expected`
+appears anywhere in any `TOOL_RESULT`/`TEXT` payload, so an agent whose tool returned `5`
+scores 1.0 even when it then answers `7`, and `"15"` matches `"5"`. Pass
+`scorer=answer_match` only if you need that old behaviour, or pass your own `scorer`.
 
 ### `.evaluate_agentic(tasks)`: real programmatic metrics
 

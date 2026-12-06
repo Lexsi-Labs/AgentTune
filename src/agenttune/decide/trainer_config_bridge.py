@@ -45,6 +45,32 @@ import yaml
 
 from agenttune.core.backend_factory import create_agentic_trainer
 
+
+def _make_router(router_expr: str) -> Callable[[list[str]], str]:
+    """Build ``router(prompts) -> node_name`` from a ``multi_agent.router`` expression.
+
+    The expression (e.g. ``"'code' if '```' in prompts[0] else 'tool'"``) is evaluated
+    with asteval, not ``eval``: comparisons, conditionals, ``in``, indexing and string
+    methods work, but imports and dunder attribute access don't, so a YAML file from
+    someone else can't run arbitrary code.
+    """
+    from asteval import Interpreter
+
+    def _router(prompts: list[str]) -> str:
+        interp = Interpreter(use_numpy=False, no_print=True)
+        interp.symtable.pop("open", None)  # a router has no business reading files
+        interp.symtable["prompts"] = prompts
+        result = interp.eval(router_expr, show_errors=False, raise_errors=True)
+        if not isinstance(result, str):
+            raise ValueError(
+                f"multi_agent.router must evaluate to a node name (str), got {result!r} "
+                f"from {router_expr!r}"
+            )
+        return result
+
+    return _router
+
+
 # ---------------------------------------------------------------------------
 # Helper utilities
 # ---------------------------------------------------------------------------
@@ -413,9 +439,7 @@ class TrainerConfigBridge:
         # Optional router
         router_expr = ma_cfg.get("router")
         if router_expr:
-            graph.set_router(
-                eval(f"lambda prompts: {router_expr}")
-            )  # noqa: S307 — user-controlled config
+            graph.set_router(_make_router(router_expr))
 
         # Final aggregation strategy
         final_agg = ma_cfg.get("final_aggregation")
