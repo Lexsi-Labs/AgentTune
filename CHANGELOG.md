@@ -78,6 +78,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- PPO with `reward_funcs` trained on almost none of their reward. `RewardFnWrapper` put the
+  score at one position, `ctx_len - 1`: the token before the response with tools, the middle of
+  the sequence without (nothing set `ctx_len` there). TRL's `get_reward()` reads it at the token
+  before the response's first padding token, so with tools every non-empty response scored 0.0
+  (`objective/scores` stayed 0), and without tools only a response ending exactly there was
+  scored. The score is now at every position. The prompts and completions the reward functions
+  get no longer contain padding, which reached them as token id 0 (`!` in Qwen2.5's vocabulary).
+  Without tools, the wrapper now splits prompt from completion where the prompt ends.
+- PPO reward functions get the dataset columns (`answer`, ...; for a `prompt` dataset AgentTune
+  tokenizes) and, with tools (or a `rollout_engine`), the rollout's `conversations`,
+  `trajectories`, `tool_call_counts`, `sql_tools` and its other rollout fields (excluding
+  `responses`, which PPO reserves for its fallback signature), as GRPO's do, for each slice of
+  rows `get_reward()` scores. Before, only `tool_call_counts` came
+  through, with tools and only when a batch was scored in one slice, so in `ppo.ipynb`
+  `reward_correct_answer` got no `answer` and added nothing. A reward function without
+  `**kwargs` gets only the ones it names, and a `TypeError` raised inside it is raised instead of
+  retried in another calling style without its kwargs. The patched `batch_generation` holds the
+  trainer weakly, so a PPO trainer can be freed. Agentic PPO with `num_sample_generations > 0`
+  failed at setup: its eval path imported `truncate_response` and `get_reward` from modules TRL
+  1.7.1 does not have; it now imports them from `trl.experimental` (part of #23).
+- Agentic RLOO passes the rollout's fields to the reward functions, as GRPO does. Before, they
+  got only the decoded rollout, tool output included, so the answer rewards changed in #24 could
+  still read a number from a tool result as the answer, and the rewards that read
+  `conversations` (`query_reward`, `structure_reward`, `result_match_reward`) never got it
+  (part of #23).
 - Multi-turn tool rollouts: the ids added to `completion_ids` after each tool step are now the
   chat template's own (the rest of the model's turn, the tool or folded user turns with their
   markers, the next generation prompt) instead of the bare `str(result)` of each call. Before,

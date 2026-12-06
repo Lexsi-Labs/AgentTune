@@ -774,7 +774,7 @@ calling conventions:
 | **RLOO** | `RLOOTrainer` itself, `reward_funcs` forwarded as-is, no `combine_rewards` | same as GRPO |
 | **DPO** (rollout modes) | `create_dpo_rollout_fn` via `_wrap_reward_fn` | tries `f(responses, prompts=prompts)`, then `f(responses)` |
 | **BCO** (rollout mode) | `OnlineBCOTrainer._generate_bco_dataset` via `create_rollout_fn`'s `reward_fn=` + `_wrap_reward_fn` | same as DPO |
-| **PPO** | `RewardFnWrapper.forward` (wraps your callable into a fake `nn.Module`) | tries `f(prompts=prompts, completions=completions)`, then `f(prompts=prompts, responses=completions)`, then `f(completions)` |
+| **PPO** | `RewardFnWrapper.forward` (wraps your callable into a fake `nn.Module`) | picks by signature from `f(prompts=prompts, completions=completions, **kwargs)`, `f(prompts=prompts, responses=completions, **kwargs)`, `f(completions, **kwargs)`, then `f(completions)`; `kwargs` are the dataset columns and, with tools or a `rollout_engine`, the rollout's fields, as in GRPO (an inspectable function without `**kwargs` gets only the ones it names) |
 
 `_wrap_reward_fn` (used by DPO and BCO's rollout modes) is deliberately tolerant; it
 inspects your function's first parameter name/annotation and falls back through three

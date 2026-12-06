@@ -29,6 +29,8 @@ from typing import Any
 
 import yaml
 
+from agenttune.backends.trl.agentic._rollout_fields import reward_fields
+
 logger = logging.getLogger(__name__)
 
 
@@ -118,14 +120,50 @@ def _build_rloo_rollout_fn(
     def rloo_rollout_fn(prompts: list[str], trainer=None) -> dict[str, Any]:
         batch = _base_rollout(prompts, trainer=trainer)
         return {
-            "prompt_ids": batch["prompt_ids"],
-            "completion_ids": batch["completion_ids"],
+            # Everything else the rollout returns (`conversations`, `tool_call_counts`,
+            # `sql_tools`, ...) goes to the reward functions, as in GRPO.
+            **batch,
             "logprobs": batch.get("logprobs", []),
             "responses": batch.get("responses", []),
             "trajectories": batch.get("trajectories", []),
         }
 
     return rloo_rollout_fn
+
+
+def _patch_calculate_rewards(trainer_instance) -> None:
+    """
+    Bind a _calculate_rewards that adds the rollout's fields to each input row.
+
+    TRL's RLOOTrainer passes every input column to the reward functions but has no
+    rollout_func, so nothing the rollout returns besides the token ids reaches them.
+    _agentic_generate_single_turn stashes those fields; they are merged here, row by
+    row, before TRL's own _calculate_rewards runs. A rollout field replaces a dataset
+    column of the same name, as in GRPO.
+    """
+    original = trainer_instance._calculate_rewards
+
+    def _agentic_calculate_rewards(self_trainer, inputs, prompts, completions, completion_ids_list):
+        fields = self_trainer.__dict__.pop("_agentic_reward_fields", None)
+        if fields:
+            n = len(next(iter(fields.values())))
+            if n == len(inputs):
+                extra = {k: v for k, v in fields.items() if k not in ("prompts", "completions")}
+                inputs = [
+                    {**row, **{k: v[i] for k, v in extra.items()}} for i, row in enumerate(inputs)
+                ]
+            else:
+                logger.warning(
+                    "[TrlAgenticRloo] %d rollout results for %d inputs; rollout fields "
+                    "not passed to the reward functions.",
+                    n,
+                    len(inputs),
+                )
+        return original(inputs, prompts, completions, completion_ids_list)
+
+    trainer_instance._calculate_rewards = types.MethodType(
+        _agentic_calculate_rewards, trainer_instance
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -164,6 +202,7 @@ def _patch_generate_single_turn(trainer_instance, rollout_func: Callable) -> Non
         """
         processing_class = self_trainer.processing_class
 
+        self_trainer._agentic_reward_fields = None  # never reuse an earlier batch's fields
         if not prompt_ids_or_prompts:
             return []
 
@@ -212,6 +251,9 @@ def _patch_generate_single_turn(trainer_instance, rollout_func: Callable) -> Non
                 f"{sorted(missing)} but they are missing from its output."
             )
 
+        # For _agentic_calculate_rewards, which runs next in the same
+        # _generate_and_score_completions call, on the same inputs in the same order.
+        self_trainer._agentic_reward_fields = reward_fields(output, len(output["completion_ids"]))
         return output["completion_ids"]
 
     trainer_instance._generate_single_turn = types.MethodType(
@@ -420,6 +462,7 @@ class TrlAgenticRloo:
         if rollout_func is not None:
             self.trainer.rollout_func = rollout_func
             _patch_generate_single_turn(self.trainer, rollout_func)
+            _patch_calculate_rewards(self.trainer)
 
             tool_names = [
                 getattr(t, "__name__", str(t)) for t in (_get(self.kwargs, "tools") or [])
