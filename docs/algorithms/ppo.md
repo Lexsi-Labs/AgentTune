@@ -14,8 +14,12 @@ import path is gone.
 The distinctive feature here: you don't need to hand-build a reward model or
 value model. `RewardFnWrapper` and `ValueFnWrapper` wrap plain Python
 callables into the `nn.Module` shape `PPOTrainer.get_reward()` expects
-internally (a fake `.logits` tensor of shape `(B, T, 1)` with the score
-placed at the context-length position).
+internally. `RewardFnWrapper` returns a fake `.logits` tensor of shape `(B, T, 1)`
+holding the score at every position, so `get_reward()` reads it wherever the
+response ends; your reward function gets `prompts`, `completions`, the dataset's
+other columns (`answer`, ...) and, in agentic mode, the rollout's fields
+(`conversations`, `tool_call_counts`, ...). `ValueFnWrapper` places its value at
+the context-length position.
 
 ```python
 from agenttune.core.backend_factory import create_agentic_trainer
@@ -72,15 +76,23 @@ rather than rewriting `train()`:
    calls your rollout function and converts its output into the
    `(query_responses, logitss)` tensors `train()` expects (a fake one-hot
    `logitss` so `selective_log_softmax` recovers the rollout's own
-   log-probs). A `__del__` hook restores the original when the trainer
-   instance is garbage-collected, so the patch never leaks to other
-   `PPOTrainer` instances.
+   log-probs). It also hands the reward wrapper each row's rollout fields.
+   The closure holds the trainer weakly, and a `weakref.finalize` hook
+   restores the previous patch (or TRL's function once none remain) when
+   the trainer is garbage-collected. The module has one `batch_generation`,
+   so while two PPO trainers are alive in one process, both use the one
+   set up by the trainer created last.
 2. **`_patch_generate_completions`**: only applied when
    `num_sample_generations > 0`; routes eval-time sample generation through
    the same rollout function.
 
 Everything else (the PPO update math, logging, checkpointing) runs exactly
 as TRL wrote it.
+
+Without tools, TRL's own `batch_generation` still generates; when the reward
+comes from `reward_funcs`, it is wrapped only to tell `RewardFnWrapper` which
+batch it is about to score, so the wrapper knows where each prompt ends (also
+restored via `weakref.finalize` when the wrapper is garbage-collected).
 
 ## Configuration parameters
 

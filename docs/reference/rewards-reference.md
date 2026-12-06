@@ -63,17 +63,15 @@ argument is a list where each item is either a raw string or a list of chat-mess
 functions that read the "final answer" pick the last `role: assistant` message when given
 the list form.
 
-In agentic GRPO, TRL builds `completions` by decoding the rollout's `completion_ids`, which
-run every turn together with the raw tool output as one assistant message. The rollout also
-passes `conversations`, the turns kept apart. The rewards that score the **final reply**
+In agentic GRPO, RLOO and PPO, `completions` is the rollout's `completion_ids` decoded, which
+run every turn together with the raw tool output as one assistant message (one string in PPO).
+The rollout also passes `conversations`, the turns kept apart. The rewards that score the **final reply**
 (`correctness_reward`, `reward_correct_answer`, `reward_concise_answer`, `sql_format_reward`,
 `answer_correctness_reward`, `finqa_answer_correctness_reward`) take its last
 `role: assistant` turn from `conversations` when present (and sent by the rollout, which also
 passes `trajectories`; a dataset column of that name is ignored), so a number, `*no*` or markdown
-in a tool result is not read as the model's answer. Agentic RLOO passes only the decoded text,
-so there these rewards read the whole rollout, tool output included; the last number is usually
-the reply's, but not when the reply has none, or is a bare number glued to tool text that ends
-in a letter, digit or `_` (`...in fiscal year` + `0`). Agentic PPO passes the decoded text and no `answer`.
+in a tool result is not read as the model's answer. PPO passes the dataset columns (`answer`, ...)
+too, as GRPO and RLOO do, when it tokenizes a `prompt` dataset itself.
 
 | Registry key | File | Signature | Scores |
 |---|---|---|---|
