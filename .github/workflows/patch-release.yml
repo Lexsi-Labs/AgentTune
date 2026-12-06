@@ -6,9 +6,8 @@ name: Automated patch release
 # main: the release commit is tagged first and the build reads the tag.
 
 on:
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
   workflow_dispatch:
     inputs:
       version:
@@ -32,12 +31,11 @@ jobs:
   plan:
     name: Inspect release state
     # Only the public repo releases; AgentTune_mirror and forks skip every job.
-    # A PR closed without merging, or a dispatch from a branch other than main,
-    # does nothing.
+    # A dispatch from a branch other than main does nothing.
     if: >-
       github.repository == 'Lexsi-Labs/AgentTune' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true))
+       github.event_name == 'push')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -54,7 +52,7 @@ jobs:
       - name: Check out the trusted merged source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          # Fixed ref, not an event value: this job runs on pull_request_target and
+          # Fixed ref, not an event value: this job runs on push to main and
           # workflow_dispatch, where PR and dispatch inputs are attacker-influenced.
           # Merged PRs always land on main, and the plan below already handles main
           # having moved on (it compares the tip with the latest release commit).
