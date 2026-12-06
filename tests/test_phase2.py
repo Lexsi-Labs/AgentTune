@@ -734,6 +734,13 @@ class TestEvalRunner:
         violations = er._check_thresholds({"latency_p95": 100})
         assert violations == ["accuracy: not measured (threshold 0.9)"]
 
+    def test_zero_cost_run_is_measured(self, tmp_path):
+        er = self._er(tmp_path, thresholds={"cost_per_decision": 0.1})
+        er._index_audit = lambda path, ids: {"p1": [{"cost_usd": 0.0}]}
+        ok = MagicMock(pipeline_id="p1", verdict="APPROVE", elapsed_seconds=1)
+        metrics = er._compute_metrics([{"state": ok}], "unused")
+        assert er._check_thresholds(metrics) == []
+
     def test_run_without_verdict_counts_as_wrong(self, tmp_path):
         er = self._er(tmp_path)
         ok = MagicMock(pipeline_id="p1", verdict="APPROVE", elapsed_seconds=0)

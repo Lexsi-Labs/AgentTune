@@ -176,8 +176,11 @@ into the two callables `build_trainer` needs.
 `router_expr` is evaluated with [asteval](https://lmfit.github.io/asteval/), not Python's
 `eval()`. Conditionals, comparisons, `in`, indexing and string methods work (for example
 `"'code_agent' if '```' in prompts[0] else 'tool_agent'"`), but imports, dunder attribute
-access and file access don't, so a YAML file from someone else can't run arbitrary code
-through the router. The expression must evaluate to a rollout node name.
+access and file access don't. The expression must evaluate to a rollout node name.
+
+Treat a configuration file as code. This limit covers the router expression only: an entry
+under `training.tools` with `type: custom` names a module and class that are imported and
+constructed, so a YAML file from someone else can still run code. Read it before you run it.
 
 ### Phase 6: PEFT
 

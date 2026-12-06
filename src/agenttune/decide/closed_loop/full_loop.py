@@ -328,6 +328,11 @@ class FullClosedLoop:
                 logger.warning("FullClosedLoop: trajectory eval skipped: %s", exc)
 
         # --- the gate: task accuracy AND trajectory quality ---
+        if not self.test_set:
+            # The set was empty at construction; runs may have accumulated since.
+            self.test_set = self.gate.build_test_set(
+                self.path_a.audit_log_path, min_samples=self.gate_cfg.min_test_samples
+            )
         decision = self.gate.evaluate_decision(
             self.test_set,
             old_model_fn=self._old_model_runner,

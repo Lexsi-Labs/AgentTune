@@ -267,6 +267,5 @@ synth_outputs/
 # adapters, sqlite DBs) are reproducible outputs, not source.
 examples/USECASES/_runs/
 
-# Internal research notes and paper plans: kept local, never published.
 docs/research/
 **/POA_*.md

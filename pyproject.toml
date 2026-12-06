@@ -108,7 +108,7 @@ dependencies = [
     "litellm",
     # Used by agentic/tools/builtin/finqa_tool.py's calculator() (and the
     # sql_grounding_reward reward function) for safe arithmetic-expression evaluation.
-    "asteval",
+    "asteval>=1.0.9",
 
 
     "langchain",

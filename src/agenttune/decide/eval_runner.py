@@ -123,11 +123,9 @@ class EvalRunner:
                 latencies_ms.append(state.elapsed_seconds * 1000.0)
 
             # Cost: sum stage-level cost_usd entries
-            pipeline_cost = sum(
-                float(e["cost_usd"]) for e in entries if e.get("cost_usd") is not None
-            )
-            if pipeline_cost > 0:
-                costs.append(pipeline_cost)
+            # A run with audit entries is measured, even at 0.0 (local model, rule stages).
+            if entries:
+                costs.append(sum(float(e.get("cost_usd") or 0.0) for e in entries))
 
             # Judge scores: audit entries where stage has fn=judge_score
             for entry in entries:

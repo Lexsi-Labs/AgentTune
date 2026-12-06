@@ -69,6 +69,10 @@ def test_read_only_queries_are_allowed(sql):
         "PRAGMA writable_schema = 1",
         "ATTACH DATABASE 'other.db' AS o",
         "",
+        # A quote inside a comment must not hide the statement that follows it.
+        "WITH x AS (SELECT 1) /*'*/ DELETE FROM t --'",
+        "SELECT 1 /* ' */; DROP TABLE t; /* ' */",
+        "SELECT * INTO t2 FROM t",
     ],
 )
 def test_write_queries_are_refused(sql):
@@ -89,11 +93,49 @@ def test_setup_actions_are_not_callable_as_tools(db_tool):
         assert not result.success and "setup action" in result.error
 
 
-def test_db_override_does_not_stick_to_later_calls(db_tool, tmp_path):
-    other = tmp_path / "other.db"
-    conn = sqlite3.connect(other)
-    conn.execute("CREATE TABLE other_table (x)")
+def test_db_uri_is_not_something_a_call_can_set(db_tool):
+    import inspect
+
+    assert "db_uri" not in inspect.signature(SQLDatabaseTool.execute).parameters
+    assert "db_uri" not in db_tool._parameters()["properties"]
+    with pytest.raises(TypeError):
+        db_tool.execute(action="sql_db_list_tables", db_uri="sqlite:///elsewhere.db")
+
+
+# With the keyword check switched off, the connection itself must still refuse every write.
+_WRITES = [
+    "DELETE FROM t",
+    "INSERT INTO t VALUES (7, 'z')",
+    "UPDATE t SET a = 999",
+    "DROP TABLE t",
+    "CREATE TABLE u (x)",
+]
+
+
+@pytest.mark.parametrize("sql", _WRITES)
+def test_connection_is_read_only_without_the_keyword_check(db_tool, monkeypatch, sql):
+    import agenttune.agentic.tools.builtin.sql as sql_module
+
+    monkeypatch.setattr(sql_module, "check_read_only_sql", lambda _sql: None)
+    db_tool.execute(action="sql_db_query", input=sql)
+    assert db_tool.query("SELECT a, note FROM t") == [(1, "drop table x")]
+    assert db_tool.execute(action="sql_db_list_tables").output == "t"
+
+
+def test_missing_database_file_is_an_error_and_is_not_created(tmp_path):
+    path = tmp_path / "absent.db"
+    tool = SQLDatabaseTool(f"sqlite:///{path}")
+    result = tool.execute(action="sql_db_query", input="SELECT 1")
+    assert not path.exists()
+    assert not result.success or "Error" in str(result.output)
+
+
+def test_path_with_spaces_and_special_characters_still_opens(tmp_path):
+    path = tmp_path / "a dir" / "my db#1.db"
+    path.parent.mkdir()
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE t (a)")
+    conn.execute("INSERT INTO t VALUES (5)")
     conn.commit()
     conn.close()
-    db_tool.execute(action="sql_db_list_tables", db_uri=f"sqlite:///{other}")
-    assert db_tool.execute(action="sql_db_list_tables").output == "t"
+    assert SQLDatabaseTool(f"sqlite:///{path}").query("SELECT a FROM t") == [(5,)]

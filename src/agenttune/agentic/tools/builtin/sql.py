@@ -3,6 +3,7 @@ import logging
 import re
 import sqlite3
 from pathlib import Path
+from urllib.parse import quote
 
 import pandas as pd
 from langchain_community.tools.sql_database.tool import (
@@ -21,9 +22,14 @@ logger = logging.getLogger(__name__)
 # RL training one rollout's DROP TABLE would corrupt the database for every later one.
 _READ_ONLY_FIRST_WORDS = {"SELECT", "WITH", "EXPLAIN", "VALUES"}
 _WRITE_KEYWORDS = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|"
+    r"\b(INTO|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE(?!\s*\()|ATTACH|DETACH|PRAGMA|VACUUM|"
     r"REINDEX|TRUNCATE|GRANT|REVOKE|MERGE|UPSERT|COPY|CALL|EXEC|EXECUTE)\b",
     re.IGNORECASE,
+)
+
+
+_NON_CODE = re.compile(
+    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL
 )
 
 
@@ -31,10 +37,9 @@ def check_read_only_sql(sql: str) -> str | None:
     """Return an error message if ``sql`` is not a single read-only statement, else None."""
     # Drop string literals, quoted identifiers and comments before looking at keywords,
     # so `WHERE note = 'drop table'` or a column named "update" is not refused.
-    stripped = re.sub(r"'(?:[^']|'')*'", "''", sql)
-    stripped = re.sub(r'"(?:[^"]|"")*"', '""', stripped)
-    stripped = re.sub(r"`[^`]*`|\[[^\]]*\]", "x", stripped)
-    stripped = re.sub(r"--[^\n]*|/\*.*?\*/", " ", stripped, flags=re.DOTALL)
+    # One left-to-right pass, so a quote inside a comment is not read as a string start
+    # (and the reverse). An unterminated /* comment runs to the end, as SQLite reads it.
+    stripped = _NON_CODE.sub(lambda m: "''" if m.group(0)[0] in "'\"`[" else " ", sql)
     statements = [part.strip() for part in stripped.split(";") if part.strip()]
     if not statements:
         return "Empty SQL query."
@@ -47,6 +52,58 @@ def check_read_only_sql(sql: str) -> str | None:
     if match:
         return f"Only read-only queries are allowed; found '{match.group(0).upper()}'."
     return None
+
+
+def _read_only_uri(path: str) -> str:
+    """``file:`` URI that opens a SQLite file read-only and never creates it."""
+    return f"file:{quote(path, safe='/')}?mode=ro"
+
+
+def _read_only_engine(uri: str):
+    """SQLAlchemy engine whose connections cannot write.
+
+    The keyword check in ``check_read_only_sql`` is a second layer: a regular expression
+    cannot cover every SQL dialect, so the connection itself is what stops a write.
+
+    * SQLite: the file is opened with ``mode=ro``, so any write fails and a missing file
+      is an error instead of a new empty database.
+    * PostgreSQL: every transaction is read-only (``postgresql_readonly``).
+    * MySQL and MariaDB: each session starts ``READ ONLY``.
+    * Other backends: not enforced here. Use a database role that can only read.
+    """
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.engine import make_url
+
+    url = make_url(uri)
+    backend = url.get_backend_name()
+    if backend == "sqlite":
+        path = url.database
+        if not path or path == ":memory:":
+            return create_engine(uri)
+        return create_engine(
+            "sqlite://",
+            creator=lambda: sqlite3.connect(
+                _read_only_uri(path), uri=True, check_same_thread=False
+            ),
+        )
+    if backend == "postgresql":
+        return create_engine(uri, execution_options={"postgresql_readonly": True})
+    engine = create_engine(uri)
+    if backend in ("mysql", "mariadb"):
+
+        @event.listens_for(engine, "connect")
+        def _session_read_only(dbapi_conn, _record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("SET SESSION TRANSACTION READ ONLY")
+            cursor.close()
+
+    else:
+        logger.warning(
+            "SQLDatabaseTool: %s connections are not forced read-only. Give the database "
+            "user read-only rights.",
+            backend,
+        )
+    return engine
 
 
 class SQLDatabaseTool(BaseTool):
@@ -70,23 +127,20 @@ class SQLDatabaseTool(BaseTool):
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
-    def _resolve_uri(self, db_uri: str | None = None) -> str:
-        """Instance uri wins unless an explicit override is passed."""
-        uri = db_uri or self.db_uri
+    def _resolve_uri(self) -> str:
+        """The uri set at construction. A call cannot change it."""
+        uri = self.db_uri
         if not uri:
             raise ValueError(
                 "No db_uri set. Pass it at construction: SQLDatabaseTool('sqlite:///mydb.db')"
             )
         return uri
 
-    def _get_db(self, db_uri: str | None = None) -> SQLDatabase:
-        """
-        Return a cached LangChain SQLDatabase.
-        Re-creates only if an explicit override uri differs from the cached one.
-        """
-        uri = self._resolve_uri(db_uri)
+    def _get_db(self) -> SQLDatabase:
+        """Return the cached LangChain SQLDatabase, built on a read-only engine."""
+        uri = self._resolve_uri()
         if self._db is None or uri != self._db_uri_cached:
-            self._db = SQLDatabase.from_uri(uri)
+            self._db = SQLDatabase(_read_only_engine(uri))
             self._db_uri_cached = uri
         return self._db
 
@@ -101,16 +155,18 @@ class SQLDatabaseTool(BaseTool):
                 pass
         return raw
 
-    def _sqlite_path(self, db_uri: str | None = None) -> str:
+    def _sqlite_path(self) -> str:
         """Extract the file path from a sqlite:/// URI."""
-        uri = self._resolve_uri(db_uri)
+        uri = self._resolve_uri()
         if not uri.startswith("sqlite:///"):
             raise ValueError(f"This action requires a sqlite:/// URI, got: {uri}")
         return uri.replace("sqlite:///", "")
 
     def _conn(self) -> sqlite3.Connection:
-        """Open a raw sqlite3 connection to the instance db."""
-        return sqlite3.connect(self._sqlite_path(), check_same_thread=False)
+        """Open a read-only sqlite3 connection to the instance db (for the email reads)."""
+        return sqlite3.connect(
+            _read_only_uri(self._sqlite_path()), uri=True, check_same_thread=False
+        )
 
     # ── Parameters schema ─────────────────────────────────────────────────────
 
@@ -318,7 +374,6 @@ class SQLDatabaseTool(BaseTool):
         input: str = "",
         table_name: str = "data",
         split: str = "train",
-        db_uri: str | None = None,
         tables_root: str = "data/data/company_tables",
         # Email / Enron params
         max_rows: int = 50_000,
@@ -335,7 +390,8 @@ class SQLDatabaseTool(BaseTool):
         """
         Execute any supported action against the database.
 
-        db_uri is optional — uses the instance uri set at construction.
+        The database is the one set at construction. A call cannot name another one, and
+        the connection is read-only (see ``_read_only_engine``).
         """
         try:
             if action in self._SETUP_ACTIONS:
@@ -348,7 +404,7 @@ class SQLDatabaseTool(BaseTool):
                     ),
                 )
 
-            uri = self._resolve_uri(db_uri)
+            self._resolve_uri()  # fail early when no database is configured
 
             # ── Email: FTS5-backed search/read actions ────────────────────
             if action == "search_inbox":
@@ -381,7 +437,7 @@ class SQLDatabaseTool(BaseTool):
                 )
 
             # ── Generic: LangChain SQL tools ──────────────────────────────
-            db = self._get_db(uri)
+            db = self._get_db()
             tools = {
                 "sql_db_list_tables": ListSQLDatabaseTool(db=db),
                 "sql_db_schema": InfoSQLDatabaseTool(db=db),

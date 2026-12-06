@@ -33,7 +33,7 @@ huggingface-hub>=0.17.0
 tqdm>=4.64.0
 psutil>=5.9.0
 litellm
-asteval
+asteval>=1.0.9
 
 # Agentic graph spine (langgraph is a hard base dependency, not optional — see pyproject.toml)
 langgraph>=0.2
