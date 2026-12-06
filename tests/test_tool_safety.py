@@ -116,7 +116,7 @@ _WRITES = [
 def test_connection_is_read_only_without_the_keyword_check(db_tool, monkeypatch, sql):
     import agenttune.agentic.tools.builtin.sql as sql_module
 
-    monkeypatch.setattr(sql_module, "check_read_only_sql", lambda _sql: None)
+    monkeypatch.setattr(sql_module, "check_read_only_sql", lambda _sql, **_kw: None)
     db_tool.execute(action="sql_db_query", input=sql)
     assert db_tool.query("SELECT a, note FROM t") == [(1, "drop table x")]
     assert db_tool.execute(action="sql_db_list_tables").output == "t"
