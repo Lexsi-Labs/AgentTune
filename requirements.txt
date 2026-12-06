@@ -53,7 +53,7 @@ requests>=2.28.0
 
 # Reinforcement Learning
 # vLLM is optional: pip install 'agenttune[vllm]' (Linux + CUDA only).
-trl==1.7.1
+trl==1.19.0
 
 # Sandboxed OpenEnv harness driver
 openenv>=0.3.1
