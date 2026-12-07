@@ -1,12 +1,15 @@
 import asyncio
 import contextlib
+import copy
 import inspect
 import json
+import math
+import numbers
 import os
 import re
 import uuid
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import torch
@@ -1961,6 +1964,241 @@ _STALL_NUDGE_TEXT = (
     "<answer></answer> tags."
 )
 
+_DEFAULT_MAX_NEW_TOKENS = 256
+_DEFAULT_TEMPERATURE = 0.7
+_SAMPLING_GEN_KWARGS = ("top_p", "top_k", "min_p")
+_GENERAL_GEN_KWARGS = ("repetition_penalty", "stop_strings")
+
+
+def _first_numeric(source: Any, *keys: str) -> int | float | None:
+    """Return the first real, non-bool numeric value found for *keys*."""
+    if source is None:
+        return None
+    is_mapping = isinstance(source, Mapping)
+    for key in keys:
+        val = source.get(key) if is_mapping else getattr(source, key, None)
+        if isinstance(val, numbers.Real) and not isinstance(val, bool):
+            return val
+    return None
+
+
+def _validate_generation_params(
+    raw_max_tokens: int | float | None,
+    raw_temperature: int | float | None,
+) -> tuple[int, float]:
+    """Coerce and validate ``(max_new_tokens, temperature)``."""
+    raw_max = raw_max_tokens if raw_max_tokens is not None else _DEFAULT_MAX_NEW_TOKENS
+    raw_temp = raw_temperature if raw_temperature is not None else _DEFAULT_TEMPERATURE
+    if not math.isfinite(float(raw_max)):
+        raise ValueError(f"max_new_tokens must be finite, got {raw_max}")
+    if not math.isfinite(float(raw_temp)):
+        raise ValueError(f"temperature must be finite, got {raw_temp}")
+
+    max_new_tokens = int(raw_max)
+    temperature = float(raw_temp)
+    if max_new_tokens <= 0:
+        raise ValueError(f"max_new_tokens must be positive, got {max_new_tokens}")
+    if temperature < 0:
+        raise ValueError(f"temperature must be non-negative, got {temperature}")
+    return max_new_tokens, temperature
+
+
+def configure_trainer_rollout_generation(
+    trainer: Any,
+    kwargs: Mapping[str, Any],
+    *,
+    max_tokens_keys: tuple[str, ...] = ("max_completion_length", "max_new_tokens"),
+    default_max_new_tokens: int = _DEFAULT_MAX_NEW_TOKENS,
+    default_temperature: float = _DEFAULT_TEMPERATURE,
+) -> None:
+    """Attach rollout generation limits to trainers whose TRL config omits them."""
+    args = getattr(trainer, "args", None)
+    raw_max = _first_numeric(kwargs, *max_tokens_keys)
+    if raw_max is None:
+        raw_max = _first_numeric(args, *max_tokens_keys)
+    raw_temp = _first_numeric(kwargs, "temperature")
+    if raw_temp is None:
+        raw_temp = _first_numeric(args, "temperature")
+
+    max_new_tokens, temperature = _validate_generation_params(
+        raw_max if raw_max is not None else default_max_new_tokens,
+        raw_temp if raw_temp is not None else default_temperature,
+    )
+    trainer._max_new_tokens = max_new_tokens
+    trainer._temperature = temperature
+
+
+def apply_generation_config_defaults(
+    config_kw: dict[str, Any],
+    kwargs: Mapping[str, Any],
+    *,
+    default_max_completion_length: int = _DEFAULT_MAX_NEW_TOKENS,
+    default_temperature: float = _DEFAULT_TEMPERATURE,
+) -> tuple[int, float]:
+    """Populate ``max_completion_length`` and ``temperature`` on TRL *config_kw*.
+
+    Ignores explicit ``None`` or ``bool`` values so aliases (``max_new_tokens``)
+    and defaults apply consistently with ``configure_trainer_rollout_generation``.
+    """
+    for key in ("max_completion_length", "temperature"):
+        if key in config_kw and _first_numeric(config_kw, key) is None:
+            config_kw.pop(key, None)
+
+    raw_max = _first_numeric(kwargs, "max_completion_length", "max_new_tokens")
+    raw_temp = _first_numeric(kwargs, "temperature")
+    max_completion_length, temperature = _validate_generation_params(
+        raw_max if raw_max is not None else default_max_completion_length,
+        raw_temp if raw_temp is not None else default_temperature,
+    )
+    config_kw.setdefault("max_completion_length", max_completion_length)
+    config_kw.setdefault("temperature", temperature)
+    return max_completion_length, temperature
+
+
+def _resolve_trainer_generation_params(
+    trainer: Any,
+    gen_kwargs: Mapping[str, Any] | None = None,
+) -> tuple[int, float]:
+    """Resolve ``(max_new_tokens, temperature)`` for Path A trainer rollouts.
+
+    Checks per-call ``gen_kwargs``, explicit AgentTune overrides on ``trainer``,
+    ``trainer.args``, public ``trainer`` attributes, ``trainer.generation_config``,
+    and finally defaults ``(256, 0.7)``.
+    """
+    args = getattr(trainer, "args", None)
+    gen_config = getattr(trainer, "generation_config", None)
+
+    max_candidates = (
+        _first_numeric(
+            gen_kwargs,
+            "max_new_tokens",
+            "max_completion_length",
+            "response_length",
+        ),
+        _first_numeric(trainer, "_max_new_tokens"),
+        _first_numeric(args, "max_completion_length", "response_length", "max_new_tokens"),
+        _first_numeric(
+            trainer,
+            "max_completion_length",
+            "response_length",
+            "max_new_tokens",
+        ),
+        _first_numeric(gen_config, "max_new_tokens"),
+    )
+    temp_candidates = (
+        _first_numeric(gen_kwargs, "temperature"),
+        _first_numeric(trainer, "_temperature"),
+        _first_numeric(args, "temperature"),
+        _first_numeric(trainer, "temperature"),
+        _first_numeric(gen_config, "temperature"),
+    )
+    return _validate_generation_params(
+        next((v for v in max_candidates if v is not None), None),
+        next((v for v in temp_candidates if v is not None), None),
+    )
+
+
+def _apply_generation_params_to_config(
+    gen_config: Any,
+    *,
+    max_new_tokens: int,
+    do_sample: bool,
+    temperature: float,
+    pad_token_id: Any,
+    extra_params: Mapping[str, Any],
+) -> Any:
+    """Return a shallow copy of *gen_config* updated for one rollout generate call."""
+    gen_config = copy.copy(gen_config)
+    gen_config.max_new_tokens = max_new_tokens
+    gen_config.do_sample = do_sample
+    gen_config.pad_token_id = pad_token_id
+    gen_config.disable_compile = True
+    if do_sample:
+        gen_config.temperature = temperature
+        for key, val in extra_params.items():
+            setattr(gen_config, key, val)
+    else:
+        # Reset sampling fields to GenerationConfig neutral defaults so greedy mode
+        # neither triggers transformers invalid-flag warnings nor backfills
+        # sampling flags from model.generation_config.
+        gen_config.temperature = 1.0
+        gen_config.top_p = 1.0
+        gen_config.top_k = 50
+        if hasattr(gen_config, "min_p"):
+            gen_config.min_p = None
+        for key in _GENERAL_GEN_KWARGS:
+            if key in extra_params:
+                setattr(gen_config, key, extra_params[key])
+    return gen_config
+
+
+def _build_trainer_generate_kwargs(
+    enc: dict[str, Any],
+    trainer: Any,
+    tokenizer: Any,
+    gen_kwargs: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build ``model.generate(**kwargs)`` inputs for Path A trainer rollouts."""
+    max_new_tokens, temperature = _resolve_trainer_generation_params(trainer, gen_kwargs)
+    explicit_do_sample = gen_kwargs.get("do_sample") if isinstance(gen_kwargs, Mapping) else None
+    if isinstance(explicit_do_sample, bool):
+        if explicit_do_sample and temperature <= 0:
+            raise ValueError("do_sample=True requires temperature > 0")
+        do_sample = explicit_do_sample
+    else:
+        do_sample = temperature > 0
+
+    # Use the already-unwrapped `tokenizer` (resolved at the top of
+    # _execute_trajectory, which handles VL processors lacking pad_token_id).
+    pad_token_id = getattr(tokenizer, "pad_token_id", None)
+    if pad_token_id is None:
+        pad_token_id = getattr(tokenizer, "eos_token_id", None)
+
+    allowed_extra = _GENERAL_GEN_KWARGS + (_SAMPLING_GEN_KWARGS if do_sample else ())
+    extra_params: dict[str, Any] = {}
+    if isinstance(gen_kwargs, Mapping):
+        for key in allowed_extra:
+            val = gen_kwargs.get(key)
+            if val is not None:
+                extra_params[key] = val
+
+    gen_config = getattr(trainer, "generation_config", None)
+    copied_gc = (
+        _apply_generation_params_to_config(
+            gen_config,
+            max_new_tokens=max_new_tokens,
+            do_sample=do_sample,
+            temperature=temperature,
+            pad_token_id=pad_token_id,
+            extra_params=extra_params,
+        )
+        if gen_config is not None
+        else None
+    )
+    # When trainer.generation_config is a real transformers GenerationConfig,
+    # pass it alone rather than alongside duplicate generation kwargs to avoid
+    # transformers' deprecation warning.
+    if copied_gc is not None and hasattr(copied_gc, "to_diff_dict"):
+        generate_kwargs: dict[str, Any] = dict(**enc, generation_config=copied_gc)
+    else:
+        generate_kwargs = dict(
+            **enc,
+            max_new_tokens=max_new_tokens,
+            do_sample=do_sample,
+            pad_token_id=pad_token_id,
+            disable_compile=True,
+            **extra_params,
+        )
+        if do_sample:
+            generate_kwargs["temperature"] = temperature
+        if copied_gc is not None:
+            generate_kwargs["generation_config"] = copied_gc
+
+    if "stop_strings" in extra_params:
+        generate_kwargs["tokenizer"] = tokenizer
+
+    return generate_kwargs
+
 
 def _execute_trajectory(
     prompt: str,
@@ -2175,25 +2413,9 @@ def _execute_trajectory(
                         else nullcontext()
                     ),
                 ):
-                    gen_config = getattr(trainer, "generation_config", None)
-                    # Use the already-unwrapped `tokenizer` (resolved at the top
-                    # of _execute_trajectory, which handles processing_class ->
-                    # .tokenizer unwrapping for VL processors like Qwen3VLProcessor
-                    # that lack pad_token_id directly). trainer.processing_class
-                    # itself may be a VL processor without pad_token_id.
-                    _pad = getattr(tokenizer, "pad_token_id", None) or getattr(
-                        tokenizer, "eos_token_id", None
+                    generate_kwargs = _build_trainer_generate_kwargs(
+                        enc, trainer, tokenizer, gen_kwargs
                     )
-                    generate_kwargs = dict(
-                        **enc,
-                        max_new_tokens=getattr(trainer, "_max_new_tokens", 256),
-                        temperature=getattr(trainer, "_temperature", 0.7),
-                        do_sample=True,
-                        pad_token_id=_pad,
-                        disable_compile=True,
-                    )
-                    if gen_config is not None:
-                        generate_kwargs["generation_config"] = gen_config
 
                     # prompt_completion_ids = unwrapped_model.generate(**generate_kwargs)
                     prompt_completion_ids = getattr(

@@ -410,6 +410,8 @@ class TrlAgenticBCO:
     max_steps_per_turn  : int (max tool-call steps per turn, agentic only)
     system_prompt       : str (prepended to every prompt)
     beta                : float (BCO beta, default 0.1)
+    max_completion_length : int (max tokens per rollout turn in modes 2-3, default 256; alias max_new_tokens)
+    temperature         : float (rollout sampling temperature in modes 2-3, default 0.7; 0 for greedy)
     max_length          : int (max prompt + completion tokens, default 512)
     output_dir          : str
     embedding_func      : optional callable for UDM density estimation
@@ -673,9 +675,13 @@ class TrlAgenticBCO:
         if _get(self.kwargs, "max_steps") is not None:
             config_defaults["max_steps"] = _get(self.kwargs, "max_steps")
 
-        # max_completion_length only for encoder-decoder models
-        if _get(self.kwargs, "max_completion_length") is not None:
-            config_defaults["max_completion_length"] = _get(self.kwargs, "max_completion_length")
+        # max_completion_length only for encoder-decoder models in BCOTrainer,
+        # while configure_trainer_rollout_generation applies it on rollouts.
+        from agenttune.agentic.rollout_engines.rollout_factory import _first_numeric
+
+        _bco_max_compl = _first_numeric(self.kwargs, "max_completion_length", "max_new_tokens")
+        if _bco_max_compl is not None:
+            config_defaults["max_completion_length"] = int(_bco_max_compl)
 
         for k, v in config_defaults.items():
             config_kw.setdefault(k, v)
@@ -851,6 +857,13 @@ class TrlAgenticBCO:
         peft_config = ensure_lora_targets(peft_config, trainer_kw.get("model"))
         self.trainer = TrainerClass(**trainer_kw, peft_config=peft_config)
         logger.info("[TrlAgenticBCO] BCOTrainer instantiated ✓")
+
+        if self._agentic_mode or getattr(self.trainer, "_rollout_fn", None) is not None:
+            from agenttune.agentic.rollout_engines.rollout_factory import (
+                configure_trainer_rollout_generation,
+            )
+
+            configure_trainer_rollout_generation(self.trainer, self.kwargs)
 
         if self._agentic_mode:
             tool_names = [
