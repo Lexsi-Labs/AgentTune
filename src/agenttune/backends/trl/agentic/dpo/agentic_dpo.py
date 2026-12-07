@@ -296,8 +296,8 @@ class TrlAgenticDPO:
     rollout_engine      : pre-built external RolloutEngine
     max_steps_per_turn  : int (max tool-call steps per turn)
     system_prompt       : str (prepended to every prompt)
-    max_new_tokens      : int (generation length, default 256)
-    temperature         : float (default 0.7)
+    max_new_tokens      : int (generation length, default 256; alias max_completion_length)
+    temperature         : float (default 0.7; 0 for greedy)
     beta                : float (DPO beta, default 0.1)
     output_dir          : str
     """
@@ -582,9 +582,16 @@ class TrlAgenticDPO:
         # DPOTrainer.__init__ tokenises the dataset; we must not interfere
         # before that is done.
         if rollout_func is not None:
+            from agenttune.agentic.rollout_engines.rollout_factory import (
+                configure_trainer_rollout_generation,
+            )
+
             self.trainer.rollout_func = rollout_func
-            self.trainer._max_new_tokens = int(_get(self.kwargs, "max_new_tokens", default=256))
-            self.trainer._temperature = float(_get(self.kwargs, "temperature", default=0.7))
+            configure_trainer_rollout_generation(
+                self.trainer,
+                self.kwargs,
+                max_tokens_keys=("max_new_tokens", "max_completion_length"),
+            )
             self._num_generations = num_generations
             extra_cols = [c for c in self.train_dataset.column_names if c != "prompt"]
             if extra_cols:

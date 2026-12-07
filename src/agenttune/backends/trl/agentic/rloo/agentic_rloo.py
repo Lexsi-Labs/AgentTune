@@ -374,13 +374,16 @@ class TrlAgenticRloo:
             "logging_steps": _get(self.kwargs, "logging_steps", default=10),
             "save_steps": _get(self.kwargs, "save_steps", default=100),
             "num_generations": _get(self.kwargs, "num_generations", default=4),
-            "max_completion_length": _get(
-                self.kwargs, "max_completion_length", "max_new_tokens", default=256
-            ),
-            "temperature": _get(self.kwargs, "temperature", default=0.7),
             "top_p": _get(self.kwargs, "top_p", default=0.95),
             "beta": _get(self.kwargs, "beta", "kl_coef", default=0.05),
         }
+
+        from agenttune.agentic.rollout_engines.rollout_factory import (
+            apply_generation_config_defaults,
+        )
+
+        apply_generation_config_defaults(config_kw, self.kwargs)
+
         for k, v in config_defaults.items():
             config_kw.setdefault(k, v)
 

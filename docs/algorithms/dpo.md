@@ -101,8 +101,8 @@ defaults:
 | `loss_type` | `"sigmoid"` | DPO loss variant |
 | `max_length` | `1024` | Max total sequence length (prompt + completion) |
 | `num_generations` | `2` | Completions per prompt in rollout mode (must be ≥ 2) |
-| `max_new_tokens` | `256` | Generation length in rollout mode |
-| `temperature` | `0.7` | Sampling temperature in rollout mode |
+| `max_new_tokens` | `256` | Generation length in rollout mode (alias `max_completion_length`) |
+| `temperature` | `0.7` | Sampling temperature in rollout mode (`0` for greedy decoding) |
 | `output_dir` | `"./output/dpo_agentic"` | Checkpoints, `dpo_config.yaml`, `training_stats.json` |
 
 Agentic-only kwargs (`tools`, `rollout_engine`, `rollout_backend`,

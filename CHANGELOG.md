@@ -78,6 +78,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GRPO, RLOO, and TRL BCO rollouts on the transformers path now honour `max_completion_length`
+  (or `max_new_tokens`, plus `trainer.args.response_length` for PPO), `temperature` (using
+  greedy decoding when `temperature=0` or `do_sample=False`), and per-call generation `gen_kwargs`
+  (`max_completion_length`, `max_new_tokens`, `temperature`, `do_sample`, `top_p`, `top_k`,
+  `min_p`, `repetition_penalty`, `stop_strings`), instead of generating a fixed 256 new tokens
+  at temperature 0.7 per turn; `TrlAgenticDPO` also accepts `max_completion_length` as an alias
+  for `max_new_tokens` (part of #33).
 - Agentic PPO takes the old log-probabilities from a forward pass of the policy. They came from
   rebuilt logits holding the rollout's log-probs, which were all zero on the transformers path, so
   the first update already had a ratio far from 1 and a very large KL penalty.

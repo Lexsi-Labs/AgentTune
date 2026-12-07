@@ -29,10 +29,11 @@ with tool calls as **experimental**; GRPO is the most exercised path. Paths are 
   `agentic/rollout_engines/rollout_factory.py`, `completion_ids` join each turn's tokens with
   bare re-encoded tool text, without the chat template's role tokens, stall nudges or
   `<think>` stripping. This affects every algorithm, GRPO included, on multi-turn rollouts.
-- **`max_completion_length` and `temperature` are ignored on the transformers rollout
-  path** for GRPO, RLOO and BCO: every turn uses 256 new tokens at temperature 0.7
-  (`rollout_factory.py`, `trainer._max_new_tokens` / `trainer._temperature`, which only DPO
-  and PPO set).
+- **The Unsloth BCO backend** (`backends/unsloth/agentic/bco/agentic_bco.py`) forwards
+  `max_completion_length` into `BCOConfig` (`trainer.args`), so `max_completion_length` is
+  honoured there, while it still does not attach `_max_new_tokens` or `_temperature` on its
+  trainer — so `max_new_tokens` (as an alias) and `temperature` still fall back to 256 / 0.7
+  under `backend="unsloth"`.
 - **The Unsloth PPO backend** (`backends/unsloth/agentic/ppo/agentic_ppo.py`) is a separate
   copy and was not changed with the TRL one: it keeps the old log-probability code, still puts
   the reward at one position that TRL does not read, and its eval sampling imports modules
