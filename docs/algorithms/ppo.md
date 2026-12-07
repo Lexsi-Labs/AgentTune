@@ -91,7 +91,7 @@ as TRL wrote it.
 Without tools, TRL's own `batch_generation` still generates; when the reward
 comes from `reward_funcs`, it is wrapped only to tell `RewardFnWrapper` which
 batch it is about to score, so the wrapper knows where each prompt ends (also
-restored via `weakref.finalize` when the wrapper is garbage-collected).
+only while that trainer's `train()` runs).
 
 ## Configuration parameters
 
