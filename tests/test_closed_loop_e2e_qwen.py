@@ -183,6 +183,10 @@ def _stub_retrain_job(examples):
     return {"trained_on": len(examples), "model_path": "/tmp/stub_model"}
 
 
+# The gate fails closed on an empty test set, so these tests give it one case both models pass.
+_GATE_TEST_SET = [{"input_text": "x", "expected_verdict": "APPROVED"}]
+
+
 def _fake_traj_results(n=3, base_score=0.75):
     # DeploymentGate._mean_trajectory_score composites overall_judge_score with
     # tac/scsr/iasa/egs (see deployment_gate.py's "eval-metric integration" commit) --
@@ -309,7 +313,7 @@ class TestTrajectoryEvalWired:
             old_traj, new_traj = runner.last_trajectory_scores
             gate = DeploymentGate()
             return gate.evaluate_decision(
-                test_set=[],
+                test_set=_GATE_TEST_SET,
                 old_model_fn=lambda x: "APPROVED",
                 new_model_fn=lambda x: "APPROVED",
                 old_trajectory_results=old_traj,
@@ -345,7 +349,7 @@ class TestTrajectoryEvalWired:
             old_traj, new_traj = runner.last_trajectory_scores
             gate = DeploymentGate()
             return gate.evaluate_decision(
-                test_set=[],
+                test_set=_GATE_TEST_SET,
                 old_model_fn=lambda x: "APPROVED",
                 new_model_fn=lambda x: "APPROVED",
                 old_trajectory_results=old_traj,
@@ -394,7 +398,7 @@ class TestFullLoopUnattended:
             old_traj, new_traj = runner.last_trajectory_scores
             gate = DeploymentGate()
             decision = gate.evaluate_decision(
-                test_set=[],
+                test_set=_GATE_TEST_SET,
                 old_model_fn=lambda x: "APPROVED",
                 new_model_fn=lambda x: "APPROVED",
                 old_trajectory_results=old_traj,
