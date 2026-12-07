@@ -17,9 +17,8 @@ with tool calls as **experimental**; GRPO is the most exercised path. Paths are 
   old log-prob is about -0.69. The PPO ratio and the KL penalty both use these values.
 - **PPO trains on a different prompt than it generated from.** Training sequences start
   from the raw dataset prompt (padded to `max_length`), while generation used the
-  chat-templated prompt with tool schemas. The PPO reward is also computed on decoded text
-  that includes tool outputs.
-- **RLOO drops the tool mask.** `backends/trl/agentic/rloo/agentic_rloo.py` returns only
+  chat-templated prompt with tool schemas.
+- **RLOO drops the tool mask.** `backends/trl/agentic/rloo/agentic_rloo.py` hands TRL only
   `completion_ids` from the rollout, so tool-result tokens are trained as policy tokens.
 - **DPO counts tool tokens and loses extra columns.** Chosen/rejected masks are rebuilt as
   "not padding" (`backends/trl/agentic/dpo/agentic_dpo.py`), so tool results enter the

@@ -27,8 +27,12 @@ PPOTrainer INSTANCE after construction:
      eval sampling also uses agentic rollouts. Only applied when
      num_sample_generations > 0.
 
-Both patches are instance-scoped (via types.MethodType or module-swap with
-a __del__ restore hook) so they never affect other PPOTrainer instances.
+Both patches use weak references so they do not keep trainer instances alive:
+`generate_completions` is bound directly to the trainer instance, while
+`batch_generation` is managed as a module-level patch stack whose entries are
+removed by `weakref.finalize` when each trainer is garbage-collected. While
+multiple PPO trainers are alive simultaneously, the most recently patched one
+owns `trl.experimental.ppo.ppo_trainer.batch_generation`.
 
 ─────────────────────────────────────────────────────────────────────────
 Usage examples
@@ -72,8 +76,10 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import math
 import time
 import types
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -81,6 +87,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 import yaml
+
+from agenttune.backends.trl.agentic._rollout_fields import reward_fields
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +128,24 @@ def _split_kwargs_for_ppo(kwargs: dict[str, Any]) -> tuple[dict, dict]:
 def _alias_ppo_printer_loss(trainer) -> None:
     """TRL PPO logs loss/policy_avg. The HF notebook table only prints `loss`."""
     orig = trainer.log
+    orig_func = getattr(orig, "__func__", None)
+    if orig_func is not None and getattr(orig, "__self__", None) is trainer:
+        trainer_ref = weakref.ref(trainer)
 
-    def log(logs, *args, **kwargs):
+        def log(logs, *args, **kwargs):
+            if (
+                isinstance(logs, dict)
+                and "loss" not in logs
+                and logs.get("loss/policy_avg") is not None
+            ):
+                logs = {**logs, "loss": logs["loss/policy_avg"]}
+            t = trainer_ref()
+            return orig_func(t, logs, *args, **kwargs) if t is not None else None
+
+        trainer.log = log
+        return
+
+    def log_fallback(logs, *args, **kwargs):
         if (
             isinstance(logs, dict)
             and "loss" not in logs
@@ -130,7 +154,7 @@ def _alias_ppo_printer_loss(trainer) -> None:
             logs = {**logs, "loss": logs["loss/policy_avg"]}
         return orig(logs, *args, **kwargs)
 
-    trainer.log = log
+    trainer.log = log_fallback
 
 
 # ── Add this helper at module level (after _build_rloo_rollout_fn) ────────────
@@ -162,32 +186,90 @@ def _resolve_peft_config(raw):
 # ─────────────────────────────────────────────────────────────────────────────
 # Reward function → nn.Module wrapper
 #
-# PPOTrainer.train() calls:
+# PPOTrainer.train() calls, once per slice of local_rollout_forward_batch_size rows:
 #   _, score, _ = get_reward(reward_model, postprocessed_query_response,
 #                            processing_class.pad_token_id, context_length)
 #
-# get_reward() does:
-#   reward_model(input_ids, attention_mask) -> output with .logits shape (B, T, 1)
-#   score = output.logits[:, context_length - 1, 0]
+# get_reward() (trl.experimental.utils) does:
+#   attention_mask = query_responses != pad_token_id
+#   input_ids      = query_responses, with padding replaced by token id 0
+#   output         = reward_model.base_model(input_ids, attention_mask, ...)
+#   reward_logits  = reward_model.score(output.hidden_states[-1])    # (B, T, 1)
+#   score          = reward_logits[b, token before the response's first padding token]
 #
 # So we wrap a callable reward_fn into an nn.Module that:
-#   1. Decodes input_ids back to text (split at ctx_len)
-#   2. Calls reward_fn(prompts, completions)
-#   3. Returns a fake logits tensor so score lands at the right position
+#   1. Decodes the unpadded input_ids back to text (split at ctx_len)
+#   2. Calls reward_fn(prompts, completions, **fields of these rows)
+#   3. Returns the reward at every position, so score reads it wherever the
+#      response ends
 # ─────────────────────────────────────────────────────────────────────────────
+
+# Dataset columns that are not reward kwargs: `prompt` and `completion`, as in TRL's
+# _calculate_rewards, and the tokenized columns.
+_NOT_REWARD_COLUMNS = frozenset({"prompt", "completion", "input_ids", "attention_mask"})
+
+
+def _prompt_key(ids, pad_token_id) -> tuple[int, ...]:
+    """A prompt's token ids without padding, to find its dataset row."""
+    return tuple(int(t) for t in ids if t != pad_token_id)
+
+
+def _call_reward_fn(fn: Callable, prompts: list, completions: list, fields: dict) -> list:
+    """
+    Call `fn` in the first style its signature accepts:
+    f(prompts=, completions=, **fields), f(prompts=, responses=, **fields),
+    f(completions, **fields), then f(completions).
+    An inspectable function without **kwargs gets only the keyword parameters it names.
+    The style is chosen from the signature, not by catching TypeError, so a TypeError
+    raised inside `fn` is not mistaken for a signature mismatch and retried with fewer
+    arguments.
+    """
+    fields = {k: v for k, v in fields.items() if k not in ("prompts", "completions", "responses")}
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        sig = None
+    if sig is not None and not any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ):
+        kw_names = {
+            name
+            for name, p in sig.parameters.items()
+            if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        }
+        fields = {k: v for k, v in fields.items() if k in kw_names}
+    styles = (
+        ((), {"prompts": prompts, "completions": completions, **fields}),
+        ((), {"prompts": prompts, "responses": completions, **fields}),
+        ((completions,), fields),
+        ((completions,), {}),
+    )
+    if sig is None:  # no signature to check: try each style in turn
+        for args, kwargs in styles[:-1]:
+            try:
+                return fn(*args, **kwargs)
+            except TypeError:
+                continue
+        return fn(completions)
+    for args, kwargs in styles:
+        try:
+            sig.bind(*args, **kwargs)
+        except TypeError:
+            continue
+        return fn(*args, **kwargs)
+    return fn(completions)  # raises the signature's own TypeError
 
 
 class RewardFnWrapper(nn.Module):
     """
     Wraps a callable reward function into an nn.Module compatible with
-    PPOTrainer's get_reward() call.
+    PPOTrainer's get_reward() call (see the comment above).
 
-    get_reward() expects:
-        model(input_ids, attention_mask) -> output with .logits shape (B, T, 1)
-        score = output.logits[:, context_length - 1, 0]
-
-    We produce a fake logits tensor of shape (B, T, 1) where the value at
-    [b, context_length-1, 0] is the reward for example b.
+    The reward function gets `prompts`, `completions`, the row's dataset columns
+    (`answer`, ...; kept for a `prompt` dataset TrlAgenticPPO tokenizes) and, with tools
+    or a rollout engine, the rollout's per-completion fields (`conversations`,
+    `tool_call_counts`, ...), as GRPO's reward functions do. begin_batch() records them
+    for the batch get_reward() is about to score.
     """
 
     def __init__(self, reward_fn: Callable, tokenizer):
@@ -196,44 +278,87 @@ class RewardFnWrapper(nn.Module):
         self.tokenizer = tokenizer
         # Dummy parameter so accelerator can move this "model" to device
         self._dummy = nn.Parameter(torch.zeros(1), requires_grad=False)
-        self._ctx_len = 0  # updated by patch before each get_reward call
-        # Updated by _agentic_batch_generation right before each get_reward()
-        # call, from the same rollout that produced this batch's completions.
-        # None when unavailable (e.g. no tools) or when the batch size doesn't
-        # line up (stale value from a different-sized batch).
-        self._tool_call_counts = None
+        self._ctx_len = 0  # updated by begin_batch before each batch is scored
+        # Dataset columns by prompt token ids (see _prompt_key), None for a prompt that
+        # appears with different values. PPOTrainer gets the dataset as token ids only,
+        # so TrlAgenticPPO.setup_data keeps the other columns here.
+        self.dataset_rows: dict[tuple[int, ...], dict[str, Any] | None] = {}
+        self._batch_queries: torch.Tensor | None = None
+        self._batch_fields: dict[str, list] = {}
+        self._cursor = 0
+
+    def begin_batch(self, queries: torch.Tensor, pad_token_id: int, fields=None) -> None:
+        """
+        Record the batch that get_reward() scores next, slice by slice.
+
+        `fields` are per-row reward kwargs from the rollout; each row's dataset
+        columns are found by its prompt tokens. A rollout field replaces a dataset
+        column of the same name, as in GRPO.
+        """
+        self._ctx_len = queries.shape[1]
+        # get_reward() passes padding as token id 0; compare slices the same way.
+        self._batch_queries = queries.masked_fill(queries == pad_token_id, 0)
+        self._cursor = 0
+        merged = {**self._dataset_columns(queries, pad_token_id), **(fields or {})}
+        # forward() passes these itself (`responses` in its fallback call).
+        self._batch_fields = {
+            k: v for k, v in merged.items() if k not in ("prompts", "completions", "responses")
+        }
+
+    def _dataset_columns(self, queries: torch.Tensor, pad_token_id: int) -> dict[str, list]:
+        if not self.dataset_rows:
+            return {}
+        rows = [self.dataset_rows.get(_prompt_key(q, pad_token_id)) for q in queries.tolist()]
+        if not any(rows):
+            return {}
+        names = sorted({name for row in rows if row for name in row})
+        return {name: [row.get(name) if row else None for row in rows] for name in names}
+
+    def _slice_fields(self, query_ids: torch.Tensor) -> dict[str, list]:
+        """The begin_batch() fields of the rows this get_reward() call scores."""
+        if self._batch_queries is None or not self._batch_fields:
+            return {}
+        start, end = self._cursor, self._cursor + query_ids.shape[0]
+        self._cursor = end
+        expected = self._batch_queries[start:end].to(query_ids.device)
+        if expected.shape != query_ids.shape or not torch.equal(expected, query_ids):
+            logger.warning(
+                "[TrlAgenticPpo] The rows being scored are not the generated batch's "
+                "rows %d-%d; their dataset columns and rollout fields are not passed "
+                "to the reward function.",
+                start,
+                end - 1,
+            )
+            return {}
+        return {k: v[start:end] for k, v in self._batch_fields.items()}
 
     def forward(self, input_ids=None, attention_mask=None, **kwargs):
         device = self._dummy.device
-        batch_size = input_ids.shape[0]
         seq_len = input_ids.shape[1]
         ctx_len = self._ctx_len if self._ctx_len > 0 else seq_len // 2
+        if attention_mask is None:
+            attention_mask = torch.ones_like(input_ids, dtype=torch.bool)
+        keep = attention_mask.bool()
 
-        prompt_ids = input_ids[:, :ctx_len]
-        completion_ids = input_ids[:, ctx_len:]
+        # get_reward() turns padding into token id 0, a real token in many
+        # vocabularies (`!` in Qwen2.5), so decode only the tokens attention_mask keeps.
+        def decode(part: slice) -> list[str]:
+            return [
+                self.tokenizer.decode(ids[m].tolist(), skip_special_tokens=True)
+                for ids, m in zip(input_ids[:, part], keep[:, part], strict=True)
+            ]
 
-        prompts = self.tokenizer.batch_decode(prompt_ids, skip_special_tokens=True)
-        completions = self.tokenizer.batch_decode(completion_ids, skip_special_tokens=True)
-
-        # Only trust a stashed tool_call_counts if it actually matches this batch —
-        # see the guard where _tool_call_counts is set in _agentic_batch_generation.
-        tcc = self._tool_call_counts
-        extra_kwargs = (
-            {"tool_call_counts": tcc} if tcc is not None and len(tcc) == batch_size else {}
-        )
+        prompts = decode(slice(None, ctx_len))
+        completions = decode(slice(ctx_len, None))
+        fields = self._slice_fields(input_ids[:, :ctx_len])
 
         with torch.no_grad():
-            try:
-                raw_rewards = self.reward_fn(
-                    prompts=prompts, completions=completions, **extra_kwargs
-                )
-            except TypeError:
-                try:
-                    raw_rewards = self.reward_fn(
-                        prompts=prompts, responses=completions, **extra_kwargs
-                    )
-                except TypeError:
-                    raw_rewards = self.reward_fn(completions)
+            raw_rewards = list(_call_reward_fn(self.reward_fn, prompts, completions, fields))
+        if len(raw_rewards) != len(completions):
+            raise ValueError(
+                f"[TrlAgenticPpo] The reward function returned {len(raw_rewards)} rewards "
+                f"for {len(completions)} completions."
+            )
 
         reward_tensor = torch.tensor(
             [float(r) if r is not None else 0.0 for r in raw_rewards],
@@ -241,10 +366,9 @@ class RewardFnWrapper(nn.Module):
             device=device,
         )
 
-        # Build fake logits: shape (B, T, 1)
-        # PPOTrainer: score = logits[:, context_length - 1, 0]
-        logits = torch.zeros(batch_size, seq_len, 1, device=device)
-        logits[:, ctx_len - 1, 0] = reward_tensor
+        # Fake logits, shape (B, T, 1), holding the reward at every position:
+        # get_reward() reads it at the token before each response's first padding token.
+        logits = reward_tensor[:, None, None].repeat(1, seq_len, 1)
 
         class _FakeOutput:
             def __init__(self, logits):
@@ -435,14 +559,10 @@ def _build_ppo_rollout_fn(
     """
     Builds a PPO-compatible rollout function by wrapping create_rollout_fn.
 
-    Returns a callable:
-        fn(prompts: list[str], trainer) -> {
-            "completion_ids": list[list[int]],
-            "logprobs":       list[list[tuple]],
-            "prompt_ids":     list[list[int]],
-            "responses":      list[str],
-            "trajectories":   list[Trajectory],
-        }
+    Returns a callable fn(prompts: list[str], trainer) -> the rollout's whole
+    output: "completion_ids", "logprobs", "prompt_ids", "responses",
+    "trajectories", and the per-completion fields the reward functions get
+    ("conversations", "tool_call_counts", ...).
 
     The trainer reference is forwarded into _execute_trajectory so that
     _gen() can use trainer.model / trainer.accelerator for generation
@@ -463,15 +583,11 @@ def _build_ppo_rollout_fn(
         # Pass trainer through so _gen() can use it for model.generate()
         batch = _base_rollout(prompts, trainer=trainer)
         return {
-            "completion_ids": batch["completion_ids"],
-            "logprobs": batch["logprobs"],
-            "prompt_ids": batch["prompt_ids"],
-            "responses": batch["responses"],
+            # Everything else the rollout returns (`conversations`, `tool_call_counts`,
+            # ...) is handed to the RewardFnWrapper by _agentic_batch_generation:
+            # get_reward() only sees token ids, with no other path back to it.
+            **batch,
             "trajectories": batch.get("trajectories", []),
-            # Carried through so _agentic_batch_generation can stash it on the
-            # RewardFnWrapper — get_reward() only sees raw token ids, with no
-            # other path back to per-completion rollout metadata like this.
-            "tool_call_counts": batch.get("tool_call_counts"),
         }
 
     return ppo_rollout_fn
@@ -551,22 +667,66 @@ def _rollout_to_batch_generation_outputs(
 # Minimal patch 1: replace batch_generation in ppo_trainer module
 #
 # train() calls the module-level `batch_generation` by name, so we swap it
-# in the module dict. A __del__ hook on a dynamically-subclassed trainer
-# restores the original when the instance is garbage-collected.
+# in the module dict. The closures hold the trainer (or wrapper) weakly, so
+# instances can still be freed; a stack + weakref.finalize restores the
+# previous patch (or TRL's original function once none remain) regardless of
+# the order trainers are garbage-collected.
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+def _trl_batch_generation(ppo_mod):
+    """TRL's own batch_generation, as it was before this process patched it."""
+    original = getattr(ppo_mod, "_agenttune_trl_batch_generation", None)
+    if original is None:
+        original = ppo_mod.batch_generation
+        ppo_mod._agenttune_trl_batch_generation = original
+    return original
+
+
+def _install_batch_generation_patch(ppo_mod, owner: Any, fn: Callable) -> None:
+    """Push `fn` as the active `batch_generation` and restore on `owner` GC."""
+    stack: list[tuple[weakref.ref, Callable]] = [
+        (r, f) for r, f in getattr(ppo_mod, "_agenttune_bg_stack", []) if r() is not None
+    ]
+    if not stack:
+        ppo_mod._agenttune_bg_base = ppo_mod.batch_generation
+    owner_ref = weakref.ref(owner)
+    stack.append((owner_ref, fn))
+    ppo_mod._agenttune_bg_stack = stack
+    ppo_mod.batch_generation = fn
+
+    def _on_finalize(_mod=ppo_mod, _ref=owner_ref):
+        prev_stack = getattr(_mod, "_agenttune_bg_stack", [])
+        managed_fns = {f for _, f in prev_stack}
+        cur = [(r, f) for r, f in prev_stack if r is not _ref and r() is not None]
+        _mod._agenttune_bg_stack = cur
+        if _mod.batch_generation in managed_fns:
+            if cur:
+                _mod.batch_generation = cur[-1][1]
+            elif hasattr(_mod, "_agenttune_bg_base"):
+                _mod.batch_generation = _mod._agenttune_bg_base
+
+    weakref.finalize(owner, _on_finalize)
+
+
+def _reward_fn_wrapper(reward_model) -> RewardFnWrapper | None:
+    """The RewardFnWrapper behind a trainer's reward_model (DeepSpeed wraps it)."""
+    model = getattr(reward_model, "module", reward_model)
+    return model if isinstance(model, RewardFnWrapper) else None
 
 
 def _patch_batch_generation(trainer_instance, rollout_func: Callable) -> None:
     """
-    Replaces trl.trainer.ppo_trainer.batch_generation with a closure that
-    calls rollout_func and converts the output into the (query_responses,
+    Replaces trl.experimental.ppo.ppo_trainer.batch_generation with a closure
+    that calls rollout_func and converts the output into the (query_responses,
     logitss) tensors train() expects.
 
-    Restores the original automatically when trainer_instance is GC'd.
+    Restores the previous function when trainer_instance is garbage-collected.
     """
     import trl.experimental.ppo.ppo_trainer as _ppo_mod
 
-    _original = _ppo_mod.batch_generation
+    trl_batch_generation = _trl_batch_generation(_ppo_mod)
+    trainer_ref = weakref.ref(trainer_instance)
 
     def _agentic_batch_generation(
         model,  # unwrapped_model.policy — not used; rollout_func handles gen
@@ -575,55 +735,62 @@ def _patch_batch_generation(trainer_instance, rollout_func: Callable) -> None:
         pad_token_id,
         generation_config,
     ):
+        trainer = trainer_ref()
+        if trainer is None:  # its trainer is gone; nothing to roll out for
+            return trl_batch_generation(
+                model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
+            )
         device = queries.device
-        processing_class = trainer_instance.processing_class
-        ctx_len = queries.shape[1]
-
-        # Keep reward wrapper in sync with current context length
-        if isinstance(trainer_instance.reward_model, RewardFnWrapper):
-            trainer_instance.reward_model._ctx_len = ctx_len
+        processing_class = trainer.processing_class
 
         # Decode to text — rollout_func (and _execute_trajectory inside it)
         # accept plain strings and forward the trainer reference to _gen()
         raw_prompts = processing_class.batch_decode(queries, skip_special_tokens=True)
 
-        rollout_output = rollout_func(raw_prompts, trainer=trainer_instance)
+        rollout_output = rollout_func(raw_prompts, trainer=trainer)
 
-        # Stash per-completion rollout metadata (e.g. tool_call_counts) on the
-        # reward wrapper, keyed by this batch's order, so forward() — which only
-        # ever sees raw input_ids/attention_mask from get_reward() — can still
-        # forward it to reward_fn. Only trusted if the length lines up with this
-        # batch; a mismatch (e.g. a stale value from a differently-sized batch)
-        # is worse than none, so it's cleared instead.
-        if isinstance(trainer_instance.reward_model, RewardFnWrapper):
-            tcc = rollout_output.get("tool_call_counts")
-            trainer_instance.reward_model._tool_call_counts = (
-                tcc if tcc is not None and len(tcc) == len(raw_prompts) else None
+        # get_reward() then scores this batch in slices and sees only token ids;
+        # the wrapper keeps each row's rollout fields and dataset columns for it.
+        wrapper = _reward_fn_wrapper(trainer.reward_model)
+        if wrapper is not None:
+            wrapper.begin_batch(
+                queries, pad_token_id, reward_fields(rollout_output, len(raw_prompts))
             )
 
-        vocab_size = _resolve_vocab_size(trainer_instance.model.policy.config)
+        vocab_size = _resolve_vocab_size(trainer.model.policy.config)
         return _rollout_to_batch_generation_outputs(
             rollout_output, queries, pad_token_id, vocab_size, device
         )
 
-    # Swap into module namespace
-    _ppo_mod.batch_generation = _agentic_batch_generation
+    _install_batch_generation_patch(_ppo_mod, trainer_instance, _agentic_batch_generation)
 
-    # Restore original on GC via a one-off subclass
-    _orig_del = getattr(trainer_instance.__class__, "__del__", None)
+    logger.info("[TrlAgenticPpo] Patched trl.experimental.ppo.ppo_trainer.batch_generation ✓")
 
-    def _restore_and_del(self):
-        _ppo_mod.batch_generation = _original
-        if _orig_del is not None:
-            _orig_del(self)
 
-    trainer_instance.__class__ = type(
-        trainer_instance.__class__.__name__,
-        (trainer_instance.__class__,),
-        {"__del__": _restore_and_del},
-    )
+def _track_reward_batches(wrapper: RewardFnWrapper) -> None:
+    """
+    Without tools, PPOTrainer generates with TRL's own batch_generation and nothing
+    tells the RewardFnWrapper where each prompt ends. Wrap that function so it calls
+    wrapper.begin_batch() for every batch it generates. The wrapper is held weakly;
+    once it is freed, the previous batch_generation is restored.
+    """
+    import trl.experimental.ppo.ppo_trainer as _ppo_mod
 
-    logger.info("[TrlAgenticPpo] Patched trl.trainer.ppo_trainer.batch_generation ✓")
+    trl_batch_generation = _trl_batch_generation(_ppo_mod)
+    wrapper_ref = weakref.ref(wrapper)
+
+    def _tracked_batch_generation(
+        model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
+    ):
+        out = trl_batch_generation(
+            model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
+        )
+        tracked = wrapper_ref()
+        if tracked is not None:
+            tracked.begin_batch(queries, pad_token_id)
+        return out
+
+    _install_batch_generation_patch(_ppo_mod, wrapper, _tracked_batch_generation)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -640,8 +807,8 @@ def _patch_generate_completions(trainer_instance, rollout_func: Callable) -> Non
     """
     import pandas as pd
     from accelerate.utils import gather_object
-    from trl.trainer.ppo_trainer import truncate_response
-    from trl.trainer.utils import get_reward
+    from trl.experimental.ppo.ppo_trainer import truncate_response
+    from trl.experimental.utils import get_reward
 
     def _agentic_generate_completions(self, sampling: bool = False):
         if self.eval_dataset is None:
@@ -683,8 +850,13 @@ def _patch_generate_completions(trainer_instance, rollout_func: Callable) -> Non
                 )
 
                 postprocessed_query_response = torch.cat((query, postprocessed_response), 1)
-                if isinstance(self.reward_model, RewardFnWrapper):
-                    self.reward_model._ctx_len = context_length
+                wrapper = _reward_fn_wrapper(self.reward_model)
+                if wrapper is not None:
+                    wrapper.begin_batch(
+                        query,
+                        processing_class.pad_token_id,
+                        reward_fields(rollout_output, len(raw_prompts)),
+                    )
                 _, score, _ = get_reward(
                     self.reward_model,
                     postprocessed_query_response,
@@ -778,6 +950,8 @@ class TrlAgenticPPO:
         self.trainer: Any = None
         self.train_dataset = None
         self.eval_dataset = kwargs.get("eval_dataset", None)
+        # Reward columns of the auto-tokenized datasets, by prompt tokens.
+        self._dataset_rows: dict[tuple[int, ...], dict[str, Any] | None] = {}
         self._train_result = None
         self.training_history: list[dict] = []
 
@@ -835,6 +1009,10 @@ class TrlAgenticPPO:
                         "[TrlAgenticPpo] Cannot auto-tokenize: pass 'processing_class' "
                         "or a model name string so the tokenizer can be loaded."
                     )
+            if getattr(tokenizer, "pad_token", None) is None and getattr(
+                tokenizer, "eos_token", None
+            ) is not None:
+                tokenizer.pad_token = tokenizer.eos_token
 
             max_length = _get(self.kwargs, "max_prompt_length", "max_length", default=128)
 
@@ -852,8 +1030,16 @@ class TrlAgenticPPO:
 
             logger.info(f"[TrlAgenticPpo] Auto-tokenizing dataset (max_length={max_length}) …")
             # PPOTrainer's default collator tensorizes every remaining column.
-            # Drop prompt/answer/… so only input_ids and attention_mask remain.
+            # Drop prompt/answer/… so only input_ids and attention_mask remain,
+            # and keep the reward columns aside for the RewardFnWrapper.
+            names = [c for c in ds.column_names if c not in _NOT_REWARD_COLUMNS]
+            reward_rows = ds.select_columns(names).with_format(None).to_list() if names else []
             ds = ds.map(_tokenize, remove_columns=list(ds.column_names))
+            if reward_rows:
+                ids = ds.select_columns(["input_ids"]).with_format(None).to_list()
+                self._index_dataset_rows(
+                    [r["input_ids"] for r in ids], reward_rows, tokenizer.pad_token_id
+                )
             logger.info("[TrlAgenticPpo] Auto-tokenization done ✓")
             return ds
 
@@ -892,11 +1078,11 @@ class TrlAgenticPPO:
         manager = DataManager(**dm_kwargs)
         dataset_dict = manager.load_dataset(dataset_name, config_name=config_name, split=split)
 
-        train_ds = _maybe_tokenize(_apply_fmt(dataset_dict.get("train", None)))
-        eval_ds = _maybe_tokenize(_apply_fmt(dataset_dict.get("validation", None)))
-
+        train_ds = _apply_fmt(dataset_dict.get("train", None))
         if train_ds and max_samples and len(train_ds) > max_samples:
             train_ds = train_ds.select(range(max_samples))
+        train_ds = _maybe_tokenize(train_ds)
+        eval_ds = _maybe_tokenize(_apply_fmt(dataset_dict.get("validation", None)))
 
         self.train_dataset = train_ds
         if self.eval_dataset is None:
@@ -907,6 +1093,40 @@ class TrlAgenticPPO:
     # ─────────────────────────────────────────────────────────────────────
     # Trainer setup
     # ─────────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _values_equal(a: Any, b: Any) -> bool:
+        if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
+            return True
+        if isinstance(a, list) and isinstance(b, list):
+            return len(a) == len(b) and all(
+                TrlAgenticPPO._values_equal(x, y) for x, y in zip(a, b, strict=True)
+            )
+        if isinstance(a, dict) and isinstance(b, dict):
+            return a.keys() == b.keys() and all(
+                TrlAgenticPPO._values_equal(a[k], b[k]) for k in a
+            )
+        return a == b
+
+    def _index_dataset_rows(self, input_ids, reward_rows: list[dict], pad_token_id) -> None:
+        """Keep each row's reward columns by its prompt tokens (see RewardFnWrapper)."""
+        rows = self._dataset_rows
+        conflicts = 0
+        for ids, row in zip(input_ids, reward_rows, strict=True):
+            key = _prompt_key(ids, pad_token_id)
+            if key not in rows:
+                rows[key] = row
+            elif rows[key] is not None and not self._values_equal(rows[key], row):
+                rows[key] = None  # same prompt, different values: pass none of them
+                conflicts += 1
+        if conflicts:
+            logger.warning(
+                "[TrlAgenticPpo] %d prompts appear with different %s values (prompts "
+                "are compared after truncation to max_prompt_length); those rows reach "
+                "the reward function with None for them.",
+                conflicts,
+                sorted(reward_rows[0]),
+            )
 
     def setup_trainer(self) -> None:
         # from trl import PPOConfig, PPOTrainer
@@ -995,6 +1215,9 @@ class TrlAgenticPPO:
                 logger.info("[TrlAgenticPpo] Auto-wrapped reward_fn into RewardFnWrapper ✓")
             else:
                 raise ValueError("[TrlAgenticPpo] Provide 'reward_funcs' or 'reward_model'.")
+
+        if isinstance(reward_model, RewardFnWrapper) and self._dataset_rows:
+            reward_model.dataset_rows = self._dataset_rows
 
         # ── Resolve value model ───────────────────────────────────────────
         value_model = trainer_kw.get("value_model") or self.kwargs.get("value_model")
@@ -1133,8 +1356,8 @@ class TrlAgenticPPO:
 
         # ── Step 3: Apply minimal patches ────────────────────────────────
         # We patch ONLY:
-        #   - trl.trainer.ppo_trainer.batch_generation  (core training loop)
-        #   - trainer.generate_completions              (eval sampling only)
+        #   - trl.experimental.ppo.ppo_trainer.batch_generation  (core training loop)
+        #   - trainer.generate_completions                       (eval sampling only)
         #
         # The entire train() loop, all PPO update maths, logging, and
         # checkpointing run exactly as TRL wrote them. No rewrite needed.
@@ -1150,6 +1373,8 @@ class TrlAgenticPPO:
                 getattr(t, "__name__", str(t)) for t in (_get(self.kwargs, "tools") or [])
             ]
             logger.info(f"[TrlAgenticPpo] Agentic patches applied. Tools: {tool_names}")
+        elif isinstance(reward_model, RewardFnWrapper):
+            _track_reward_batches(reward_model)
 
     # ─────────────────────────────────────────────────────────────────────
     # Train
