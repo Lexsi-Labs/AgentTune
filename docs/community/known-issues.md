@@ -11,15 +11,12 @@ These change what the model learns. Until they are fixed, treat PPO, RLOO, DPO a
 with tool calls as **experimental**; GRPO is the most exercised path. Paths are under
 `src/agenttune/`.
 
-- **PPO old log-probabilities are wrong.** The "fake one-hot" logits in
-  `backends/trl/agentic/ppo/agentic_ppo.py` (`_rollout_to_batch_generation_outputs`) give
-  `lp - log(1 + e^lp)` instead of `lp`. On the transformers path every `lp` is 0, so every
-  old log-prob is about -0.69. The PPO ratio and the KL penalty both use these values.
 - **PPO trains on a different prompt than it generated from.** Training sequences start
   from the raw dataset prompt (padded to `max_length`), while generation used the
-  chat-templated prompt with tool schemas. The PPO reward is also computed on decoded text
-  that includes tool outputs.
-- **RLOO drops the tool mask.** `backends/trl/agentic/rloo/agentic_rloo.py` returns only
+  chat-templated prompt with tool schemas.
+- **PPO trains on tool-result tokens as policy tokens.** TRL's PPO has no mask for
+  tokens inside a completion that the policy did not sample.
+- **RLOO drops the tool mask.** `backends/trl/agentic/rloo/agentic_rloo.py` hands TRL only
   `completion_ids` from the rollout, so tool-result tokens are trained as policy tokens.
 - **DPO counts tool tokens and loses extra columns.** Chosen/rejected masks are rebuilt as
   "not padding" (`backends/trl/agentic/dpo/agentic_dpo.py`), so tool results enter the
@@ -33,9 +30,13 @@ with tool calls as **experimental**; GRPO is the most exercised path. Paths are 
   bare re-encoded tool text, without the chat template's role tokens, stall nudges or
   `<think>` stripping. This affects every algorithm, GRPO included, on multi-turn rollouts.
 - **`max_completion_length` and `temperature` are ignored on the transformers rollout
-  path** for GRPO, RLOO, PPO and BCO: every turn uses 256 new tokens at temperature 0.7
+  path** for GRPO, RLOO and BCO: every turn uses 256 new tokens at temperature 0.7
   (`rollout_factory.py`, `trainer._max_new_tokens` / `trainer._temperature`, which only DPO
-  sets).
+  and PPO set).
+- **The Unsloth PPO backend** (`backends/unsloth/agentic/ppo/agentic_ppo.py`) is a separate
+  copy and was not changed with the TRL one: it keeps the old log-probability code, still puts
+  the reward at one position that TRL does not read, and its eval sampling imports modules
+  TRL 1.7.1 does not have.
 
 ## Looks like it works, doesn't, or gives a quietly wrong answer
 
