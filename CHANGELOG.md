@@ -78,6 +78,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Agentic PPO takes the old log-probabilities from a forward pass of the policy. They came from
+  rebuilt logits holding the rollout's log-probs, which were all zero on the transformers path, so
+  the first update already had a ratio far from 1 and a very large KL penalty.
+- Agentic PPO rollouts generate with `response_length` and `temperature` instead of a fixed
+  256 tokens at 0.7 per turn.
+- A PPO trainer swaps TRL's `batch_generation` only while its own `train()` runs, so building a
+  second PPO trainer no longer changes how the first one generates.
 - PPO with `reward_funcs` trained on almost none of their reward. `RewardFnWrapper` put the
   score at one position, `ctx_len - 1`: the token before the response with tools, the middle of
   the sequence without (nothing set `ctx_len` there). TRL's `get_reward()` reads it at the token

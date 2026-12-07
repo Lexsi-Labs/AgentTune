@@ -376,14 +376,32 @@ def test_ppo_same_prompt_with_different_answers_passes_none(caplog):
     assert "1 prompts appear with different ['answer'] values" in caplog.text
 
 
+class _Policy:
+    """Fixed logits per position, so log-probs can be checked exactly."""
+
+    def __init__(self, vocab=300):
+        self.vocab = vocab
+
+    def __call__(self, input_ids=None, attention_mask=None, **kwargs):
+        row = torch.arange(self.vocab, dtype=torch.float32) / self.vocab
+        return types.SimpleNamespace(logits=row.expand(*input_ids.shape, self.vocab).clone())
+
+
 class _PpoTrainer:
     """The parts of PPOTrainer the batch-generation patches touch."""
 
     def __init__(self, wrapper):
         self.processing_class = _CharTokenizer()
         self.reward_model = wrapper
-        config = type("Config", (), {"vocab_size": 300})
-        self.model = type("Model", (), {"policy": type("Policy", (), {"config": config})})
+        self.args = types.SimpleNamespace(temperature=0.5)
+        self.queries = _ppo_batch(["a", "b"])[0]
+
+    def train(self):
+        """As PPOTrainer.train(): calls the module-level batch_generation by name."""
+        import trl.experimental.ppo.ppo_trainer as mod
+
+        pad = _CharTokenizer.pad_token_id
+        return mod.batch_generation(_Policy(), self.queries, 1, pad, None)
 
 
 @pytest.fixture
@@ -392,10 +410,6 @@ def ppo_mod(monkeypatch):
     import trl.experimental.ppo.ppo_trainer as mod
 
     monkeypatch.setattr(mod, "batch_generation", mod.batch_generation)
-    original = getattr(mod, "_agenttune_trl_batch_generation", mod.batch_generation)
-    monkeypatch.setattr(mod, "_agenttune_trl_batch_generation", original, raising=False)
-    monkeypatch.setattr(mod, "_agenttune_bg_stack", [], raising=False)
-    monkeypatch.setattr(mod, "_agenttune_bg_base", mod.batch_generation, raising=False)
     return mod
 
 
@@ -403,20 +417,34 @@ def _rollout_func(prompts, trainer=None):
     return _rollout_output(["42", "43"], [[1]] * len(prompts))
 
 
+def _wrapper():
+    return ppo.RewardFnWrapper(lambda **kw: [0.0], _CharTokenizer())
+
+
 def test_ppo_agentic_batch_generation_hands_the_rollout_fields_to_the_wrapper(ppo_mod):
-    wrapper = ppo.RewardFnWrapper(lambda **kw: [0.0], _CharTokenizer())
+    wrapper = _wrapper()
     trainer = _PpoTrainer(wrapper)
     ppo._patch_batch_generation(trainer, _rollout_func)
-    queries, _ = _ppo_batch(["a", "b"])
-    ppo_mod.batch_generation(None, queries, 1, _CharTokenizer.pad_token_id, None)
-    assert wrapper._ctx_len == queries.shape[1]
+    trainer.train()
+    assert wrapper._ctx_len == trainer.queries.shape[1]
     assert [c[-1]["content"] for c in wrapper._batch_fields["conversations"]] == ["42", "43"]
     assert wrapper._batch_fields["tool_call_counts"] == [1, 1]
 
 
+def test_ppo_old_logprobs_are_the_policys_not_the_rollouts(ppo_mod):
+    # The rollout reports log-probs of 0.0; train() must get what a forward pass gives.
+    trainer = _PpoTrainer(_wrapper())
+    ppo._patch_batch_generation(trainer, _rollout_func)
+    query_responses, logits = trainer.train()
+    ctx = trainer.queries.shape[1]
+    assert logits.shape[:2] == (2, query_responses.shape[1] - ctx)
+    expected = torch.arange(300, dtype=torch.float32) / 300 / (0.5 + 1e-7)
+    assert torch.allclose(logits, expected.expand_as(logits))
+
+
 def test_ppo_without_tools_the_wrapper_still_knows_where_the_prompt_ends(ppo_mod, monkeypatch):
     queries, qr = _ppo_batch(["42", "Paris"])
-    monkeypatch.setattr(ppo_mod, "_agenttune_trl_batch_generation", lambda *a: (qr, None))
+    monkeypatch.setattr(ppo_mod, "batch_generation", lambda *a: (qr, None))
     seen = []
 
     def reward_fn(prompts, completions, **kwargs):
@@ -428,58 +456,50 @@ def test_ppo_without_tools_the_wrapper_still_knows_where_the_prompt_ends(ppo_mod
     wrapper.dataset_rows = {
         ppo._prompt_key(queries[0].tolist(), tok.pad_token_id): {"answer": "42"}
     }
-    ppo._track_reward_batches(wrapper)
-    assert ppo_mod.batch_generation(None, queries, 2, tok.pad_token_id, None)[0] is qr
+    trainer = _PpoTrainer(wrapper)
+    trainer.queries = queries
+    ppo._track_reward_batches(trainer, wrapper)
+    assert trainer.train()[0] is qr
     assert _score(wrapper, qr, queries.shape[1]) == [1.0, 1.0]
     assert seen == [(PROMPTS[:2], ["42", "Paris"], ["42", None])]
 
 
-def test_ppo_patches_do_not_keep_the_trainer_alive(ppo_mod):
+def test_ppo_a_later_trainer_does_not_take_over_batch_generation(ppo_mod, monkeypatch):
+    plain = (object(), None)
+    monkeypatch.setattr(ppo_mod, "batch_generation", lambda *a: plain)
     before = ppo_mod.batch_generation
-    trainer = _PpoTrainer(ppo.RewardFnWrapper(lambda **kw: [0.0], _CharTokenizer()))
+
+    with_tools = _PpoTrainer(_wrapper())
+    ppo._patch_batch_generation(with_tools, _rollout_func)
+    without_tools = _PpoTrainer(_wrapper())
+    ppo._track_reward_batches(without_tools, without_tools.reward_model)
+
+    assert with_tools.train() != plain  # still its own tool rollout
+    assert with_tools.reward_model._batch_fields["tool_call_counts"] == [1, 1]
+    assert without_tools.train() is plain
+    assert ppo_mod.batch_generation is before
+
+
+def test_ppo_batch_generation_is_restored_when_train_raises(ppo_mod):
+    before = ppo_mod.batch_generation
+    trainer = _PpoTrainer(_wrapper())
+
+    def broken_rollout(prompts, trainer=None):
+        raise RuntimeError("boom")
+
+    ppo._patch_batch_generation(trainer, broken_rollout)
+    with pytest.raises(RuntimeError, match="boom"):
+        trainer.train()
+    assert ppo_mod.batch_generation is before
+
+
+def test_ppo_patches_do_not_keep_the_trainer_alive(ppo_mod):
+    trainer = _PpoTrainer(_wrapper())
     ppo._patch_batch_generation(trainer, _rollout_func)
     trainer_ref = weakref.ref(trainer)
     del trainer
     gc.collect()
     assert trainer_ref() is None
-    assert ppo_mod.batch_generation is before  # restored when the trainer went
-
-    wrapper = ppo.RewardFnWrapper(lambda **kw: [0.0], _CharTokenizer())
-    ppo._track_reward_batches(wrapper)
-    wrapper_ref = weakref.ref(wrapper)
-    del wrapper
-    gc.collect()
-    assert wrapper_ref() is None
-    assert ppo_mod.batch_generation is before
-
-
-def test_ppo_out_of_order_and_mixed_batch_generation_gc(ppo_mod):
-    before = ppo_mod.batch_generation
-
-    # Two agentic PPO trainers deleted FIFO: deleting t1 keeps t2 active.
-    t1 = _PpoTrainer(ppo.RewardFnWrapper(lambda **kw: [0.0], _CharTokenizer()))
-    t2 = _PpoTrainer(ppo.RewardFnWrapper(lambda **kw: [0.0], _CharTokenizer()))
-    ppo._patch_batch_generation(t1, _rollout_func)
-    bg1 = ppo_mod.batch_generation
-    ppo._patch_batch_generation(t2, _rollout_func)
-    bg2 = ppo_mod.batch_generation
-    assert bg1 is not bg2
-
-    del t1
-    gc.collect()
-    assert ppo_mod.batch_generation is bg2
-
-    # Adding a non-agentic tracker after t2, then deleting t2, keeps the tracker active.
-    wrapper = ppo.RewardFnWrapper(lambda **kw: [0.0], _CharTokenizer())
-    ppo._track_reward_batches(wrapper)
-    tracked = ppo_mod.batch_generation
-    del t2
-    gc.collect()
-    assert ppo_mod.batch_generation is tracked
-
-    del wrapper
-    gc.collect()
-    assert ppo_mod.batch_generation is before
 
 
 def test_ppo_alias_printer_loss_does_not_create_ref_cycle():

@@ -27,12 +27,8 @@ PPOTrainer INSTANCE after construction:
      eval sampling also uses agentic rollouts. Only applied when
      num_sample_generations > 0.
 
-Both patches use weak references so they do not keep trainer instances alive:
-`generate_completions` is bound directly to the trainer instance, while
-`batch_generation` is managed as a module-level patch stack whose entries are
-removed by `weakref.finalize` when each trainer is garbage-collected. While
-multiple PPO trainers are alive simultaneously, the most recently patched one
-owns `trl.experimental.ppo.ppo_trainer.batch_generation`.
+`generate_completions` is bound to the trainer instance. `batch_generation` is a
+module-level function, so it is swapped in only while this trainer's train() runs.
 
 ─────────────────────────────────────────────────────────────────────────
 Usage examples
@@ -421,10 +417,6 @@ def _resolve_hidden_size(config) -> int:
     return _resolve_config_attr(config, "hidden_size")
 
 
-def _resolve_vocab_size(config) -> int:
-    return _resolve_config_attr(config, "vocab_size")
-
-
 class ValueModelWrapper(nn.Module):
     """
     Wraps the policy model as a value model when no explicit value_model
@@ -598,115 +590,79 @@ def _build_ppo_rollout_fn(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _rollout_to_batch_generation_outputs(
+def _rollout_to_query_responses(
     rollout_output: dict[str, Any],
     queries: torch.Tensor,
     pad_id: int,
-    vocab_size: int,
     device: torch.device,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """
-    Convert rollout_fn output into the (query_responses, logitss) tensors
-    that PPOTrainer.train() expects from batch_generation().
-
-    query_responses : (B, ctx_len + max_comp_len)
-    logitss         : (B, max_comp_len, vocab_size)
-        fake one-hot so that selective_log_softmax(logitss, response) ≈ rollout logprobs
-
-    Why fake one-hot?
-    -----------------
-    train() computes OLD logprobs from logitss for the PPO ratio:
-        logprob = selective_log_softmax(logits, response)
-    We place each token's rollout log-prob at its position via:
-        logit[token_id] = lp + log(vocab_size)   (all others = 0)
-    so that log_softmax(logits)[token_id] ≈ lp.
-
-    The POLICY UPDATE uses fresh logprobs from a real forward() pass, so
-    this approximation only affects the stored old_logprob reference value,
-    which is acceptable — any PPO implementation that uses off-policy rollouts
-    faces the same approximation.
-    """
-    import math
-
+) -> torch.Tensor:
+    """(B, ctx_len + max_comp_len): each prompt followed by its right-padded completion."""
     comp_ids_list = rollout_output["completion_ids"]  # list[list[int]]
-    lp_list = rollout_output["logprobs"]  # list[list[tuple|float]]
-
     max_comp_len = max(len(c) for c in comp_ids_list) if comp_ids_list else 1
-
-    # Pad completions and stack into a single tensor
-    padded_comp = []
-    for c in comp_ids_list:
-        t = torch.tensor(c, dtype=torch.long, device=device)
-        pad_len = max_comp_len - len(c)
-        t = torch.nn.functional.pad(t, (0, pad_len), value=pad_id)
-        padded_comp.append(t)
-    completion_tensor = torch.stack(padded_comp)  # (B, max_comp_len)
-
-    # query_responses = concat(prompt, completion)
-    query_responses = torch.cat([queries, completion_tensor], dim=1)  # (B, ctx+comp)
-
-    # Build fake logitss: (B, comp_len, vocab_size)
-    logitss = torch.zeros(
-        queries.shape[0],
-        max_comp_len,
-        vocab_size,
-        device=device,
-        dtype=torch.float32,
+    completions = torch.stack(
+        [
+            torch.nn.functional.pad(
+                torch.tensor(c, dtype=torch.long, device=device),
+                (0, max_comp_len - len(c)),
+                value=pad_id,
+            )
+            for c in comp_ids_list
+        ]
     )
-    for b_idx, (lp_seq, comp_seq) in enumerate(zip(lp_list, comp_ids_list, strict=False)):
-        for t_idx, (lp_val, token_id) in enumerate(
-            zip(lp_seq[:max_comp_len], comp_seq[:max_comp_len], strict=False)
-        ):
-            lp = lp_val[0] if isinstance(lp_val, tuple | list) else float(lp_val)
-            logitss[b_idx, t_idx, token_id] = lp + math.log(vocab_size)
+    return torch.cat([queries, completions], dim=1)
 
-    return query_responses, logitss
+
+def _policy_logits(
+    policy,
+    query_responses: torch.Tensor,
+    context_length: int,
+    pad_id: int,
+    temperature: float,
+    batch_size: int,
+) -> torch.Tensor:
+    """
+    The completion logits (B, comp_len, vocab) that train() takes old log-probs from.
+
+    They are computed the way train() computes the new and reference log-probs (same
+    forward pass, same temperature), so the PPO ratio starts at 1 and the KL penalty
+    at 0. The rollout's own `logprobs` are not used: the transformers path returns
+    zeros, and tool-result tokens were never sampled.
+    """
+    from trl.experimental.ppo.ppo_trainer import forward
+
+    chunks = []
+    with torch.no_grad():
+        for i in range(0, query_responses.shape[0], batch_size):
+            output = forward(policy, query_responses[i : i + batch_size], pad_id)
+            chunks.append(output.logits[:, context_length - 1 : -1].float())
+    return torch.cat(chunks) / (temperature + 1e-7)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Minimal patch 1: replace batch_generation in ppo_trainer module
 #
-# train() calls the module-level `batch_generation` by name, so we swap it
-# in the module dict. The closures hold the trainer (or wrapper) weakly, so
-# instances can still be freed; a stack + weakref.finalize restores the
-# previous patch (or TRL's original function once none remain) regardless of
-# the order trainers are garbage-collected.
+# train() calls the module-level `batch_generation` by name, which every PPO
+# trainer in the process shares. So each trainer swaps its own function in only
+# while its train() runs; a trainer built later cannot take over.
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _trl_batch_generation(ppo_mod):
-    """TRL's own batch_generation, as it was before this process patched it."""
-    original = getattr(ppo_mod, "_agenttune_trl_batch_generation", None)
-    if original is None:
-        original = ppo_mod.batch_generation
-        ppo_mod._agenttune_trl_batch_generation = original
-    return original
+def _use_batch_generation_during_train(trainer_instance, fn: Callable) -> None:
+    """Make `fn` the active `batch_generation` for the length of this trainer's train()."""
+    import trl.experimental.ppo.ppo_trainer as _ppo_mod
 
+    train = type(trainer_instance).train
+    trainer_ref = weakref.ref(trainer_instance)  # no cycle: trainers can still be freed
 
-def _install_batch_generation_patch(ppo_mod, owner: Any, fn: Callable) -> None:
-    """Push `fn` as the active `batch_generation` and restore on `owner` GC."""
-    stack: list[tuple[weakref.ref, Callable]] = [
-        (r, f) for r, f in getattr(ppo_mod, "_agenttune_bg_stack", []) if r() is not None
-    ]
-    if not stack:
-        ppo_mod._agenttune_bg_base = ppo_mod.batch_generation
-    owner_ref = weakref.ref(owner)
-    stack.append((owner_ref, fn))
-    ppo_mod._agenttune_bg_stack = stack
-    ppo_mod.batch_generation = fn
+    def _train(*args, **kwargs):
+        previous = _ppo_mod.batch_generation
+        _ppo_mod.batch_generation = fn
+        try:
+            return train(trainer_ref(), *args, **kwargs)
+        finally:
+            _ppo_mod.batch_generation = previous
 
-    def _on_finalize(_mod=ppo_mod, _ref=owner_ref):
-        prev_stack = getattr(_mod, "_agenttune_bg_stack", [])
-        managed_fns = {f for _, f in prev_stack}
-        cur = [(r, f) for r, f in prev_stack if r is not _ref and r() is not None]
-        _mod._agenttune_bg_stack = cur
-        if _mod.batch_generation in managed_fns:
-            if cur:
-                _mod.batch_generation = cur[-1][1]
-            elif hasattr(_mod, "_agenttune_bg_base"):
-                _mod.batch_generation = _mod._agenttune_bg_base
-
-    weakref.finalize(owner, _on_finalize)
+    trainer_instance.train = _train
 
 
 def _reward_fn_wrapper(reward_model) -> RewardFnWrapper | None:
@@ -717,30 +673,20 @@ def _reward_fn_wrapper(reward_model) -> RewardFnWrapper | None:
 
 def _patch_batch_generation(trainer_instance, rollout_func: Callable) -> None:
     """
-    Replaces trl.experimental.ppo.ppo_trainer.batch_generation with a closure
-    that calls rollout_func and converts the output into the (query_responses,
-    logitss) tensors train() expects.
-
-    Restores the previous function when trainer_instance is garbage-collected.
+    Makes trainer_instance.train() generate through rollout_func: its output is
+    turned into the (query_responses, logitss) tensors train() expects from
+    trl.experimental.ppo.ppo_trainer.batch_generation.
     """
-    import trl.experimental.ppo.ppo_trainer as _ppo_mod
-
-    trl_batch_generation = _trl_batch_generation(_ppo_mod)
     trainer_ref = weakref.ref(trainer_instance)
 
     def _agentic_batch_generation(
-        model,  # unwrapped_model.policy — not used; rollout_func handles gen
+        model,  # unwrapped_model.policy
         queries,  # (B, ctx_len) prompt token ids
-        local_rollout_forward_batch_size,  # ignored for agentic
+        local_rollout_forward_batch_size,
         pad_token_id,
         generation_config,
     ):
         trainer = trainer_ref()
-        if trainer is None:  # its trainer is gone; nothing to roll out for
-            return trl_batch_generation(
-                model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
-            )
-        device = queries.device
         processing_class = trainer.processing_class
 
         # Decode to text — rollout_func (and _execute_trajectory inside it)
@@ -757,27 +703,33 @@ def _patch_batch_generation(trainer_instance, rollout_func: Callable) -> None:
                 queries, pad_token_id, reward_fields(rollout_output, len(raw_prompts))
             )
 
-        vocab_size = _resolve_vocab_size(trainer.model.policy.config)
-        return _rollout_to_batch_generation_outputs(
-            rollout_output, queries, pad_token_id, vocab_size, device
+        query_responses = _rollout_to_query_responses(
+            rollout_output, queries, pad_token_id, queries.device
         )
+        logitss = _policy_logits(
+            model,
+            query_responses,
+            queries.shape[1],
+            pad_token_id,
+            trainer.args.temperature,
+            local_rollout_forward_batch_size,
+        )
+        return query_responses, logitss
 
-    _install_batch_generation_patch(_ppo_mod, trainer_instance, _agentic_batch_generation)
+    _use_batch_generation_during_train(trainer_instance, _agentic_batch_generation)
 
-    logger.info("[TrlAgenticPpo] Patched trl.experimental.ppo.ppo_trainer.batch_generation ✓")
+    logger.info("[TrlAgenticPpo] train() will generate through the rollout function ✓")
 
 
-def _track_reward_batches(wrapper: RewardFnWrapper) -> None:
+def _track_reward_batches(trainer_instance, wrapper: RewardFnWrapper) -> None:
     """
     Without tools, PPOTrainer generates with TRL's own batch_generation and nothing
-    tells the RewardFnWrapper where each prompt ends. Wrap that function so it calls
-    wrapper.begin_batch() for every batch it generates. The wrapper is held weakly;
-    once it is freed, the previous batch_generation is restored.
+    tells the RewardFnWrapper where each prompt ends. Wrap that function for this
+    trainer's train() so it calls wrapper.begin_batch() for every batch.
     """
     import trl.experimental.ppo.ppo_trainer as _ppo_mod
 
-    trl_batch_generation = _trl_batch_generation(_ppo_mod)
-    wrapper_ref = weakref.ref(wrapper)
+    trl_batch_generation = _ppo_mod.batch_generation
 
     def _tracked_batch_generation(
         model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
@@ -785,12 +737,10 @@ def _track_reward_batches(wrapper: RewardFnWrapper) -> None:
         out = trl_batch_generation(
             model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
         )
-        tracked = wrapper_ref()
-        if tracked is not None:
-            tracked.begin_batch(queries, pad_token_id)
+        wrapper.begin_batch(queries, pad_token_id)
         return out
 
-    _install_batch_generation_patch(_ppo_mod, wrapper, _tracked_batch_generation)
+    _use_batch_generation_during_train(trainer_instance, _tracked_batch_generation)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -826,13 +776,8 @@ def _patch_generate_completions(trainer_instance, rollout_func: Callable) -> Non
                 raw_prompts = processing_class.batch_decode(query, skip_special_tokens=True)
                 rollout_output = rollout_func(raw_prompts, trainer=self)
 
-                vocab_size = _resolve_vocab_size(self.model.policy.config)
-                query_responses, _ = _rollout_to_batch_generation_outputs(
-                    rollout_output,
-                    query,
-                    processing_class.pad_token_id,
-                    vocab_size,
-                    self.accelerator.device,
+                query_responses = _rollout_to_query_responses(
+                    rollout_output, query, processing_class.pad_token_id, self.accelerator.device
                 )
 
                 response = query_responses[:, context_length:]
@@ -1009,9 +954,10 @@ class TrlAgenticPPO:
                         "[TrlAgenticPpo] Cannot auto-tokenize: pass 'processing_class' "
                         "or a model name string so the tokenizer can be loaded."
                     )
-            if getattr(tokenizer, "pad_token", None) is None and getattr(
-                tokenizer, "eos_token", None
-            ) is not None:
+            if (
+                getattr(tokenizer, "pad_token", None) is None
+                and getattr(tokenizer, "eos_token", None) is not None
+            ):
                 tokenizer.pad_token = tokenizer.eos_token
 
             max_length = _get(self.kwargs, "max_prompt_length", "max_length", default=128)
@@ -1103,9 +1049,7 @@ class TrlAgenticPPO:
                 TrlAgenticPPO._values_equal(x, y) for x, y in zip(a, b, strict=True)
             )
         if isinstance(a, dict) and isinstance(b, dict):
-            return a.keys() == b.keys() and all(
-                TrlAgenticPPO._values_equal(a[k], b[k]) for k in a
-            )
+            return a.keys() == b.keys() and all(TrlAgenticPPO._values_equal(a[k], b[k]) for k in a)
         return a == b
 
     def _index_dataset_rows(self, input_ids, reward_rows: list[dict], pad_token_id) -> None:
@@ -1363,6 +1307,9 @@ class TrlAgenticPPO:
         # checkpointing run exactly as TRL wrote them. No rewrite needed.
         if self._agentic_mode and rollout_func is not None:
             self.trainer.rollout_func = rollout_func
+            # The rollout reads these for each turn it generates (default 256 and 0.7).
+            self.trainer._max_new_tokens = ppo_config.response_length
+            self.trainer._temperature = ppo_config.temperature + 1e-7
 
             _patch_batch_generation(self.trainer, rollout_func)
 
@@ -1374,7 +1321,7 @@ class TrlAgenticPPO:
             ]
             logger.info(f"[TrlAgenticPpo] Agentic patches applied. Tools: {tool_names}")
         elif isinstance(reward_model, RewardFnWrapper):
-            _track_reward_batches(reward_model)
+            _track_reward_batches(self.trainer, reward_model)
 
     # ─────────────────────────────────────────────────────────────────────
     # Train

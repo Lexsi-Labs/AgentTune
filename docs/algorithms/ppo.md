@@ -71,17 +71,16 @@ Passing `tools=` (or `rollout_engine=`) builds a rollout function via
 `_build_ppo_rollout_fn` and applies two targeted instance-level patches
 rather than rewriting `train()`:
 
-1. **`_patch_batch_generation`**: swaps the module-level
-   `trl.experimental.ppo.ppo_trainer.batch_generation` for a closure that
-   calls your rollout function and converts its output into the
-   `(query_responses, logitss)` tensors `train()` expects (a fake one-hot
-   `logitss` so `selective_log_softmax` recovers the rollout's own
-   log-probs). It also hands the reward wrapper each row's rollout fields.
-   The closure holds the trainer weakly, and a `weakref.finalize` hook
-   restores the previous patch (or TRL's function once none remain) when
-   the trainer is garbage-collected. The module has one `batch_generation`,
-   so while two PPO trainers are alive in one process, both use the one
-   set up by the trainer created last.
+1. **`_patch_batch_generation`**: while this trainer's `train()` runs, swaps the
+   module-level `trl.experimental.ppo.ppo_trainer.batch_generation` for a closure
+   that calls your rollout function and returns the `(query_responses, logitss)`
+   tensors `train()` expects. `logitss` comes from a forward pass of the policy at
+   `temperature`, the same way `train()` computes the new and reference
+   log-probs, so the rollout's own `logprobs` are not used. It also hands the
+   reward wrapper each row's rollout fields. The previous function is restored
+   when `train()` returns or raises, so two PPO trainers in one process do not
+   affect each other (don't run their `train()` in parallel threads). Each turn of
+   a rollout generates at most `response_length` new tokens at `temperature`.
 2. **`_patch_generate_completions`**: only applied when
    `num_sample_generations > 0`; routes eval-time sample generation through
    the same rollout function.
