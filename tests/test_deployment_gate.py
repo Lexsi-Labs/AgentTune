@@ -59,6 +59,41 @@ def test_build_test_set_missing_file():
     assert gate.build_test_set("/nonexistent/audit.jsonl") == []
 
 
+def test_build_test_set_reads_audit_writer_log(tmp_path):
+    from agenttune.decide.audit import AuditWriter
+    from agenttune.decide.state import PipelineState
+
+    audit_path = tmp_path / "audit.jsonl"
+    state = PipelineState(
+        pipeline_id="pipe_real",
+        template_id="bfsi/kyc_triage",
+        template_version="1.0.0",
+        input_text="Review KYC for Alice",
+        input_hash="abc123",
+        config={},
+    )
+    writer = AuditWriter(str(audit_path))
+    writer.log_stage(
+        state,
+        {"id": "extract", "type": "llm_call"},
+        {"output": {"entities": ["Alice"]}},
+    )
+    state.stage_outputs = {"extract": {"entities": ["Alice"]}}
+    state.stage_iterations = {"extract": 1}
+    state.step_count = 1
+    state.verdict = "APPROVE"
+    state.is_complete = True
+    writer.write(state)
+
+    test_set = DeploymentGate(seed=0).build_test_set(str(audit_path), min_samples=1)
+    assert len(test_set) == 1
+    case = test_set[0]
+    assert case["pipeline_id"] == "pipe_real"
+    assert case["input_text"] == "Review KYC for Alice"
+    assert case["expected_verdict"] == "APPROVE"
+    assert case["expected_stage_outputs"] == {"extract": {"entities": ["Alice"]}}
+
+
 # ---------------------------------------------------------------------------
 # Week 2 — score_model pass rate + compare_models A/B
 # ---------------------------------------------------------------------------
