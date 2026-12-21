@@ -136,7 +136,7 @@ class DeploymentGate:
                 if not pid:
                     continue
 
-                if "stage_type" in record or "stage_id" in record:
+                if record.get("stage_id") is not None:
                     # per-stage entry
                     stages_by_pipeline.setdefault(pid, []).append(record)
                 elif self._is_successful_completion(record):
