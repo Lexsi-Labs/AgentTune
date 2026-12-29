@@ -105,7 +105,7 @@ class ScenarioCollection:
             task_preview = s.task[:120].strip()
             ellipsis = "..." if len(s.task) > 120 else ""
             logger.info(f"  {i + 1}. [{s.difficulty}/5] {task_preview}{ellipsis}")
-        logger.info()
+        logger.info("")
 
     def print_difficulty_distribution(self) -> None:
         """Print a simple histogram of difficulty levels."""
@@ -118,7 +118,7 @@ class ScenarioCollection:
             bar_len = int((counts.get(level, 0) / max(total, 1)) * 30)
             bar = "#" * bar_len
             logger.info(f"  {level}/5  {bar:<30}  {counts.get(level, 0):>3}")
-        logger.info()
+        logger.info("")
 
     # -------------------------------------------------------------------------
     # Filtering / slicing
