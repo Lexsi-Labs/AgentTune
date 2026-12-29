@@ -448,6 +448,60 @@ def _template_drops_tool_results(tokenizer, chat_template: str | None = None) ->
     return _TOOL_TURN_DROPPED[key]
 
 
+_TOOL_CALL_TEXT_BLOCK = re.compile(r"\s*<tool_call>.*?(?:</tool_call>|\Z)", re.DOTALL)
+_TOOL_CALL_RENDERED_TWICE: dict[str, bool] = {}
+
+
+def _template_renders_tool_call_twice(tokenizer, chat_template: str | None = None) -> bool:
+    """True if the template writes an assistant turn's ``<tool_call>`` text from
+    ``content`` and the same call again from ``tool_calls`` (Qwen 2.5, Qwen3).
+    Probed once per template."""
+    template = chat_template or getattr(tokenizer, "chat_template", None)
+    key = str(template)
+    if key not in _TOOL_CALL_RENDERED_TWICE:
+        sentinel = "agenttune-call-probe"
+        text = f'<tool_call>\n{{"name": "f", "arguments": {{"k": "{sentinel}"}}}}\n</tool_call>'
+        call = {"type": "function", "function": {"name": "f", "arguments": {"k": sentinel}}}
+        probe = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": text, "tool_calls": [call]},
+        ]
+        try:
+            rendered = tokenizer.apply_chat_template(probe, chat_template=template, tokenize=False)
+            twice = str(rendered).count(sentinel) > 1
+        except Exception:
+            twice = False  # the render retries deal with a template that raises
+        _TOOL_CALL_RENDERED_TWICE[key] = twice
+    return _TOOL_CALL_RENDERED_TWICE[key]
+
+
+def _drop_duplicated_tool_call_text(
+    tokenizer, conversation: list[dict], chat_template=None
+) -> list[dict]:
+    """A copy of ``conversation`` for rendering, without the ``<tool_call>`` text in
+    ``content`` of assistant turns whose ``tool_calls`` the template renders as well.
+
+    The rollout keeps the text the model wrote in ``content`` (templates that ignore
+    ``tool_calls`` need it), so on Qwen 2.5 and Qwen3 the next prompt showed every call
+    twice. Only the render changes: the stored turn keeps its text. A turn is left alone
+    unless it has exactly one ``<tool_call>`` block per parsed call.
+    """
+    dup = [
+        i
+        for i, m in enumerate(conversation)
+        if m.get("role") == "assistant"
+        and m.get("tool_calls")
+        and isinstance(m.get("content"), str)
+        and len(_TOOL_CALL_TEXT_BLOCK.findall(m["content"])) == len(m["tool_calls"])
+    ]
+    if not dup or not _template_renders_tool_call_twice(tokenizer, chat_template):
+        return conversation
+    out = list(conversation)
+    for i in dup:
+        out[i] = {**out[i], "content": _TOOL_CALL_TEXT_BLOCK.sub("", out[i]["content"]).strip()}
+    return out
+
+
 def _keep_tool_results(
     tokenizer,
     conversation: list[dict],
@@ -455,7 +509,10 @@ def _keep_tool_results(
     tool_result_format: str = DEFAULT_TOOL_RESULT_FORMAT,
 ) -> list[dict]:
     """``conversation`` with its tool turns folded into user turns if the
-    template would otherwise drop them; unchanged otherwise."""
+    template would otherwise drop them; unchanged otherwise. Every renderer goes
+    through here, so a tool call the template would write twice is also reduced
+    to one (see ``_drop_duplicated_tool_call_text``)."""
+    conversation = _drop_duplicated_tool_call_text(tokenizer, conversation, chat_template)
     if any(m.get("role") == "tool" for m in conversation) and _template_drops_tool_results(
         tokenizer, chat_template
     ):
@@ -2181,11 +2238,16 @@ def _execute_trajectory(
                 from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
                 from trl.models import unwrap_model_for_generation
 
+                # The template has already written the special tokens. A tokenizer that
+                # adds BOS by default (Gemma, Llama 3) would put a second one in front,
+                # which the prompt_ids the loss uses do not have.
+                _bos = getattr(tokenizer, "bos_token", None)
                 enc = tokenizer(
                     prompt_text,
                     return_tensors="pt",
                     padding=True,
                     padding_side="left",
+                    add_special_tokens=not (_bos and prompt_text.startswith(_bos)),
                 )
                 enc = {k: v.to(trainer.accelerator.device) for k, v in enc.items()}
                 prompt_len = enc["input_ids"].shape[1]
