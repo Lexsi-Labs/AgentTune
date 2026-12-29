@@ -46,6 +46,17 @@ def test_single_conclusion_is_unchanged(pred, ref):
     assert _accuracy(pred, ref) == 1.0
 
 
+@pytest.mark.parametrize(
+    "pred",
+    [
+        "Therefore, Janet makes $18. It takes 3 units of time.",
+        "Thus the total is 18 and she earns 5 per day.",
+    ],
+)
+def test_loose_pattern_does_not_override_explicit_conclusion(pred):
+    assert _accuracy(pred, "18") == 1.0
+
+
 def test_conclusion_drops_thousands_separators():
     assert MathAccuracyMetric()._extract_answer("The answer is 1,000") == "1000"
 
