@@ -32,3 +32,9 @@ def test_run_python_removes_its_script_after_a_normal_run(scripts_dir):
     res = RunPythonTool().execute("print(1)")
     assert res.success is True and res.output.strip() == "1"
     assert list(scripts_dir.iterdir()) == []
+
+
+def test_run_python_removes_its_script_when_writing_it_fails(scripts_dir):
+    res = RunPythonTool().execute(b"not text")  # f.write raises TypeError
+    assert res.success is False
+    assert list(scripts_dir.iterdir()) == []

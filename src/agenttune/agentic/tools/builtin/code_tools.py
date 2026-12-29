@@ -24,8 +24,8 @@ class RunPythonTool(BaseTool):
         tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
-                f.write(code)
                 tmp_path = f.name
+                f.write(code)
 
             result = subprocess.run(
                 [sys.executable, tmp_path],
