@@ -1,5 +1,7 @@
 """MathAccuracyMetric takes the last conclusion, like its LaTeX and equation patterns."""
 
+import time
+
 import pytest
 
 from agenttune.eval.metrics.math import MathAccuracyMetric
@@ -46,3 +48,10 @@ def test_single_conclusion_is_unchanged(pred, ref):
 
 def test_conclusion_drops_thousands_separators():
     assert MathAccuracyMetric()._extract_answer("The answer is 1,000") == "1000"
+
+
+def test_long_prose_without_numbers_stays_fast():
+    prose = "So the kid went for a very long walk around town " * 4000
+    start = time.perf_counter()
+    assert MathAccuracyMetric()._extract_answer(prose) == ""
+    assert time.perf_counter() - start < 3.0

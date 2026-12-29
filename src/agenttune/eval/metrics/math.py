@@ -112,7 +112,7 @@ class MathAccuracyMetric(Metric):
         # 4. Natural language conclusions (Qwen-style)
         conclusion_patterns = [
             # "Therefore, Janet makes $18"
-            r"(?:Therefore|Thus|So|Hence),?\s+(?:[\w\s]+\s+)?(?:makes?|profit|total|is|equals?)\s+\$?\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)",
+            r"(?:Therefore|Thus|So|Hence),?\s+(?:[\w\s]{1,200}\s+)?(?:makes?|profit|total|is|equals?)\s+\$?\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)",
             # "answer is 18" or "total: 18"
             r"(?:answer|result|profit|total)(?:\s+is)?[:\s]+\$?\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)",
             # "makes $18 every day"
