@@ -244,6 +244,8 @@ def test_wrappers_honour_explicit_trl_config_args(tmp_path):
         train_dataset=ds,
         reward_funcs=_dummy_reward,
         tools=[_dummy_tool],
+        use_cpu=True,
+        bf16=False,
         args=GRPOConfig(
             output_dir=str(tmp_path / "grpo_args"),
             max_completion_length=5,
