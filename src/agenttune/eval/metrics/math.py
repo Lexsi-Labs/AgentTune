@@ -12,7 +12,7 @@ _FRACTION = re.compile(
     rf"([+-]?)(?:\\frac\{{({_NUMBER})\}}\{{({_NUMBER})\}}|({_NUMBER})/({_NUMBER}))"
 )
 _FRAC_ARG = r"\{(?:[^{}]|\{[^{}]*\})*\}"
-_ENDS_IN_FRACTION = re.compile(rf"([+-]?\d*\\frac{_FRAC_ARG}{_FRAC_ARG})(?:\\\)|\\\]|\$|\.)*$")
+_ENDS_IN_FRACTION = re.compile(rf"(?<!\d)([+-]?\d*\\frac{_FRAC_ARG}{_FRAC_ARG})(?:\\\)|\\\]|\$|\.)*$")
 
 
 class MathAccuracyMetric(Metric):

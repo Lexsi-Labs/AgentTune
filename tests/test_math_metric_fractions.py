@@ -1,5 +1,7 @@
 """MathAccuracyMetric compares a fraction by its value, not by one of its digits."""
 
+import time
+
 import pytest
 
 from agenttune.eval.metrics.math import MathAccuracyMetric
@@ -111,3 +113,9 @@ def test_two_empty_answers_do_not_match(pred, ref):
 def test_nested_braces_stay_inside_the_box():
     text = r"The answer is 5, so \boxed{\frac{\sqrt{2}}{3}}"
     assert MathAccuracyMetric()._extract_answer(text) == r"\frac{\sqrt{2}}{3}"
+
+
+def test_long_digit_run_stays_fast():
+    start = time.perf_counter()
+    assert MathAccuracyMetric()._extract_answer("<SOLUTION>" + "1" * 200_000) != ""
+    assert time.perf_counter() - start < 1.0
