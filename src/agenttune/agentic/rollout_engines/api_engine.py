@@ -17,13 +17,13 @@ Install:  pip install litellm
 
 from __future__ import annotations
 
-import json
 import os
 import time
 import warnings
 from typing import Any
 
 from .base import RolloutEngine
+from .tool_call_parse import dumps_args
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Provider helpers
@@ -151,9 +151,9 @@ def _extract_tool_call_structs(response_message) -> list[dict] | None:
         # Some providers (Nvidia, Mistral) require arguments as a string,
         # and conversation history is replayed verbatim — a dict causes 400s.
         if isinstance(args, dict):
-            args = json.dumps(args)
+            args = dumps_args(args)
         elif not isinstance(args, str):
-            args = json.dumps(args)
+            args = dumps_args(args)
 
         out.append(
             {

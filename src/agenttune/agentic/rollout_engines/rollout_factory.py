@@ -21,6 +21,7 @@ from .tool_call_parse import (
     _parse_fenced_after_name,
     _parse_harmony_tool_calls,
     _parse_react,
+    dumps_args,
     extract_tool_calls_from_text,
 )
 
@@ -1267,7 +1268,7 @@ def _normalise_tool_calls(parsed: list[dict]) -> list[dict] | None:
         if "type" in call and call["type"] == "function" and isinstance(call.get("function"), dict):
             fn = call["function"]
             if isinstance(fn.get("arguments"), dict):
-                fn["arguments"] = json.dumps(fn["arguments"])
+                fn["arguments"] = dumps_args(fn["arguments"])
             normalised.append(call)
         else:
             # Llama's built-in JSON tool format is flatter than the OpenAI
@@ -1277,7 +1278,7 @@ def _normalise_tool_calls(parsed: list[dict]) -> list[dict] | None:
             name = call["function"] if isinstance(call.get("function"), str) else call.get("name")
             args = call.get("arguments", call.get("parameters", {}))
             if isinstance(args, dict):
-                args = json.dumps(args)
+                args = dumps_args(args)
             normalised.append(
                 {
                     "type": "function",
@@ -1364,7 +1365,7 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
                 pass
             args[k.strip()] = v
         if args:
-            qwen35_calls.append({"name": name.strip(), "arguments": json.dumps(args)})
+            qwen35_calls.append({"name": name.strip(), "arguments": dumps_args(args)})
     if qwen35_calls:
         normalised = _normalise_tool_calls(qwen35_calls)
         if normalised is not None:
@@ -1384,7 +1385,7 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
                     v = bare
             args[k.strip()] = v
         if args:
-            gemma4_calls.append({"name": name.strip(), "arguments": json.dumps(args)})
+            gemma4_calls.append({"name": name.strip(), "arguments": dumps_args(args)})
     if gemma4_calls:
         normalised = _normalise_tool_calls(gemma4_calls)
         if normalised is not None:
@@ -1465,7 +1466,7 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
                 pass
             args[k.strip()] = v
         if args:
-            glm_calls.append({"name": name.strip(), "arguments": json.dumps(args)})
+            glm_calls.append({"name": name.strip(), "arguments": dumps_args(args)})
     if glm_calls:
         normalised = _normalise_tool_calls(glm_calls)
         if normalised is not None:
@@ -2470,10 +2471,13 @@ def _execute_trajectory(
             UserWarning,
             stacklevel=2,
         )
+        # ensure_ascii=False: a tool description written in Hindi or Arabic reaches the
+        # model as text, not as \uXXXX escapes.
+        schemas_json = json.dumps(tool_schemas, indent=2, ensure_ascii=False)
         try:
-            fallback = tools_fallback_prompt.format(tools=json.dumps(tool_schemas, indent=2))
+            fallback = tools_fallback_prompt.format(tools=schemas_json)
         except (KeyError, ValueError, IndexError):
-            fallback = tools_fallback_prompt.replace("{tools}", json.dumps(tool_schemas, indent=2))
+            fallback = tools_fallback_prompt.replace("{tools}", schemas_json)
         conversation = list(conversation)  # don't edit the caller's prompt list
         if conversation and conversation[0].get("role") == "system":
             conversation[0] = {

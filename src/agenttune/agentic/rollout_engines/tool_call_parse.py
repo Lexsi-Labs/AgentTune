@@ -24,6 +24,25 @@ _THINK_BLOCK_RE = re.compile(
 )
 
 
+def dumps_args(obj: Any) -> str:
+    """Serialise tool-call arguments to JSON, keeping non-ASCII text as written.
+
+    ``json.dumps`` escapes every non-ASCII character by default, so a Hindi or
+    Arabic argument value would be stored as ``\\uXXXX`` escapes and shown to the
+    model in that form when the call is rendered back into the conversation. The
+    text is kept as it is: no Unicode normalisation, no digit conversion, and
+    bidirectional control characters are left in place. The one exception is text
+    that cannot be encoded as UTF-8 (a lone surrogate from a broken ``\\ud83d``
+    escape): that falls back to ASCII escapes so the string stays writable.
+    """
+    text = json.dumps(obj, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(obj)
+    return text
+
+
 # Cohere's "no tool needed" pseudo-call (Command R / Aya Expanse); not a call.
 _DIRECTLY_ANSWER = {"directly-answer", "directly_answer"}
 
@@ -64,11 +83,11 @@ def _as_calls(items: Any) -> list[dict] | None:
         if args is None:
             args_s = "{}"
         elif isinstance(args, dict | list):
-            args_s = json.dumps(args)
+            args_s = dumps_args(args)
         elif isinstance(args, str):
             args_s = args
         else:
-            args_s = json.dumps(args)
+            args_s = dumps_args(args)
         out.append(
             {
                 "type": "function",
@@ -214,7 +233,7 @@ def parse_xml_function_calls(text: str) -> list[dict] | None:
         calls.append(
             {
                 "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args)},
+                "function": {"name": name, "arguments": dumps_args(args)},
             }
         )
     for m in re.finditer(
@@ -235,7 +254,7 @@ def parse_xml_function_calls(text: str) -> list[dict] | None:
         calls.append(
             {
                 "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args)},
+                "function": {"name": name, "arguments": dumps_args(args)},
             }
         )
     for m in re.finditer(
@@ -248,7 +267,7 @@ def parse_xml_function_calls(text: str) -> list[dict] | None:
                 "type": "function",
                 "function": {
                     "name": m.group(1).strip(),
-                    "arguments": json.dumps(_params_from_body(m.group(2))),
+                    "arguments": dumps_args(_params_from_body(m.group(2))),
                 },
             }
         )
@@ -287,7 +306,7 @@ def _parse_tool_call_tagged(text: str) -> list[dict] | None:
                     "type": "function",
                     "function": {
                         "name": name_attr.group(1).strip(),
-                        "arguments": json.dumps(glm_args),
+                        "arguments": dumps_args(glm_args),
                     },
                 }
             )
@@ -297,7 +316,7 @@ def _parse_tool_call_tagged(text: str) -> list[dict] | None:
                     "type": "function",
                     "function": {
                         "name": glm_name.group(1),
-                        "arguments": json.dumps(glm_args),
+                        "arguments": dumps_args(glm_args),
                     },
                 }
             )
@@ -342,7 +361,7 @@ def _parse_harmony_tool_calls(text: str) -> list[dict] | None:
         calls.append(
             {
                 "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args)},
+                "function": {"name": name, "arguments": dumps_args(args)},
             }
         )
     return calls or None
@@ -420,7 +439,7 @@ def _parse_react(text: str) -> list[dict] | None:
         calls.append(
             {
                 "type": "function",
-                "function": {"name": m.group(1), "arguments": json.dumps(args)},
+                "function": {"name": m.group(1), "arguments": dumps_args(args)},
             }
         )
     return calls or None
@@ -442,7 +461,7 @@ def _parse_fenced_after_name(text: str) -> list[dict] | None:
         calls.append(
             {
                 "type": "function",
-                "function": {"name": m.group(1), "arguments": json.dumps(args)},
+                "function": {"name": m.group(1), "arguments": dumps_args(args)},
             }
         )
     return calls or None
