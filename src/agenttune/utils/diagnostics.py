@@ -178,10 +178,10 @@ class DiagnosticsCollector:
 
     def _collect_initial_diagnostics(self, config):
         """Collect initial diagnostics."""
-        from .validation import ConfigValidator
+        from .validation import ConfigValidator, validate_config
 
         # Validate configuration
-        is_valid, errors = ConfigValidator.validate_config(config)
+        is_valid, errors = validate_config(config)
         self.diagnostics.config_validation = {"is_valid": is_valid, "errors": errors}
 
         # Estimate memory usage
