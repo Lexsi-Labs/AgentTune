@@ -7,7 +7,7 @@ import re
 
 from .base import Metric
 
-_NUMBER = r"[+-]?\d+(?:\.\d+)?"
+_NUMBER = r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?"
 _FRACTION = re.compile(
     rf"([+-]?)(?:\\frac\{{({_NUMBER})\}}\{{({_NUMBER})\}}|({_NUMBER})/({_NUMBER}))"
 )
@@ -30,7 +30,9 @@ class MathAccuracyMetric(Metric):
         r"""Value of normalized `text` if it is a lone numeric fraction, else ""."""
         m = _FRACTION.fullmatch(text)
         if m:
-            numerator, denominator = (float(part) for part in m.groups()[1:] if part)
+            numerator, denominator = (
+                float(part.replace(",", "")) for part in m.groups()[1:] if part
+            )
             if denominator:
                 value = numerator / denominator
                 return str(-value if m.group(1) == "-" else value)

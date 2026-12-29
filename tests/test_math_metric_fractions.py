@@ -35,6 +35,8 @@ def test_different_fractions_do_not_match(pred, ref):
         (r"\boxed{\dfrac{1}{2}}", r"\boxed{\tfrac{2}{4}}"),
         (r"\boxed{\frac{1}{2}}", "0.5"),
         (r"\boxed{\frac{1.5}{2}}", "0.75"),
+        (r"\boxed{\frac{1,000}{2}}", "500"),
+        (r"\boxed{1,000/2}", "500"),
         (r"\boxed{1/2}", "0.5"),
         (r"\boxed{1/2}", "1/2"),
         (r"\boxed{\frac{1}{2}}", r"\frac{1}{2}"),
