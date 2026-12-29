@@ -166,8 +166,8 @@ def _parse_absolute(text: str) -> JudgeScore:
     except Exception:
         import re
 
-        # A JSON reply with an unusable score has none to find: a digit in its text isn't one.
-        has_bad_score = isinstance(obj, dict) and "score" in obj
+        # A JSON object or array with no usable score has none to find: a digit in it isn't one.
+        has_bad_score = isinstance(obj, (dict, list))
         m = None if has_bad_score else re.search(r"\b([01](?:\.\d+)?)\b", text)
         if m:
             return JudgeScore(score=float(m.group(1)), raw_response=text)

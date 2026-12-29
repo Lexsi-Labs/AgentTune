@@ -48,6 +48,8 @@ UNUSABLE_SCORE = [
     '{"score": null, "explanation": "failed at step 1"}',
     '{"score": "high", "explanation": "see step 1"}',
     '{"score": [], "explanation": "1 of 2 checks passed"}',
+    '{"explanation": "failed at step 1"}',
+    "[1]",
 ]
 
 
