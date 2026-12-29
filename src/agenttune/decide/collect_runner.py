@@ -5,7 +5,7 @@ import os
 from typing import Any
 
 from agenttune.decide.graph_runner import GraphRunner
-from agenttune.decide.state import PASS_VERDICTS, PipelineState
+from agenttune.decide.state import PASS_VERDICTS, PipelineState, judge_score_reward
 from agenttune.decide.trainer_config_bridge import TrainerConfigBridge
 
 
@@ -144,7 +144,7 @@ class CollectRunner:
                 output.get("overall_score") or output.get("consensus_score") or output.get("score")
             )
             if raw is not None:
-                return max(0.0, min(1.0, float(raw) / 10.0))
+                return judge_score_reward(raw)
 
         verdict = str(state.verdict or "").upper()
         return 1.0 if verdict in PASS_VERDICTS else 0.0
