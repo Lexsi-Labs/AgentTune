@@ -2,14 +2,17 @@
 Math evaluation metrics using regex extraction logic from legacy eval2.py.
 """
 
+import math
 import re
 
 from .base import Metric
 
 _NUMBER = r"[+-]?\d+(?:\.\d+)?"
 _FRACTION = re.compile(
-    rf"([+-]?)(?:\\[dt]?frac\{{({_NUMBER})\}}\{{({_NUMBER})\}}|({_NUMBER})/({_NUMBER}))"
+    rf"([+-]?)(?:\\frac\{{({_NUMBER})\}}\{{({_NUMBER})\}}|({_NUMBER})/({_NUMBER}))"
 )
+_FRAC_ARG = r"\{(?:[^{}]|\{[^{}]*\})*\}"
+_ENDS_IN_FRACTION = re.compile(rf"([+-]?\d*\\frac{_FRAC_ARG}{_FRAC_ARG})(?:\\\)|\\\]|\$|\.)*$")
 
 
 class MathAccuracyMetric(Metric):
@@ -20,14 +23,32 @@ class MathAccuracyMetric(Metric):
     def __init__(self):
         super().__init__("math_accuracy")
 
-    def _number_in(self, text: str) -> str:
-        r"""Value of `text` if it is a lone fraction, else its last number, else ""."""
-        m = _FRACTION.fullmatch(re.sub(r"\\text\{[^{}]*\}|\s", "", text))
+    def _normalize_latex(self, text: str) -> str:
+        return re.sub(r"\\[dt]frac", r"\\frac", re.sub(r"\\text\{[^{}]*\}|\s", "", text))
+
+    def _fraction_value(self, text: str) -> str:
+        r"""Value of normalized `text` if it is a lone numeric fraction, else ""."""
+        m = _FRACTION.fullmatch(text)
         if m:
             numerator, denominator = (float(part) for part in m.groups()[1:] if part)
             if denominator:
                 value = numerator / denominator
                 return str(-value if m.group(1) == "-" else value)
+        return ""
+
+    def _number_in(self, text: str) -> str:
+        r"""
+        Value of a fraction ending `text`, or its last number, or "".
+
+        A fraction that has no numeric value (\frac{\pi}{2}, \frac{1}{0}) comes back as
+        normalized LaTeX: its last number is only the denominator.
+        """
+        normalized = self._normalize_latex(text)
+        ending = _ENDS_IN_FRACTION.search(normalized)
+        fraction = ending.group(1) if ending else normalized
+        value = self._fraction_value(fraction)
+        if value or ending:
+            return value or fraction
         nums = re.findall(r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?", text)
         return nums[-1].replace(",", "") if nums else ""
 
@@ -77,7 +98,12 @@ class MathAccuracyMetric(Metric):
                 return solution_number
 
         # 3. Boxed format (common in MATH dataset)
-        boxed_number = self._number_in(self._boxed_content(text))
+        boxed = self._boxed_content(text)
+        normalized = self._normalize_latex(boxed)
+        if "\\frac" in normalized:
+            # Anything but a lone numeric fraction compares as text, e.g. 3\frac{1}{2}.
+            return self._fraction_value(normalized) or normalized
+        boxed_number = self._number_in(boxed)
         if boxed_number:
             return boxed_number
 
@@ -147,16 +173,13 @@ class MathAccuracyMetric(Metric):
         for pred, ref in zip(predictions, references, strict=False):
             pred_ans = self._extract_answer(pred)
             ref_ans = self._extract_answer(str(ref))  # Ensure ref is string
-            # print(pred_ans)
-            # print(ref_ans)
-            # Numeric comparison
-            try:
-                if abs(self._normalize_number(pred_ans) - self._normalize_number(ref_ans)) < 1e-5:
-                    correct += 1
-            except:  # noqa: E722
-                # String comparison fallback
-                if pred_ans.strip() == ref_ans.strip():
-                    correct += 1
+            pred_num = self._normalize_number(pred_ans)
+            ref_num = self._normalize_number(ref_ans)
+            # By value only when both are numeric; two empty answers are no match.
+            if math.isnan(pred_num) or math.isnan(ref_num):
+                correct += bool(pred_ans) and pred_ans == ref_ans
+            elif abs(pred_num - ref_num) < 1e-5:
+                correct += 1
             total += 1
 
         return {"math_accuracy": correct / total if total > 0 else 0.0}
