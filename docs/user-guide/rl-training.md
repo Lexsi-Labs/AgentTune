@@ -799,9 +799,9 @@ doesn't.
 | `output_dir` | all 5 | `"./output/grpo_agentic"` (per-algo default dir) | Where the model, tokenizer, config YAML, and `training_stats.json` get saved |
 | `beta` | GRPO, DPO, RLOO, BCO | `0.04` (GRPO), `0.1` (DPO/BCO), `0.05` (RLOO) | KL-penalty / regularization strength against the reference model |
 | `num_generations` | GRPO, RLOO, DPO*, BCO* | `4` (GRPO/RLOO), `2` (DPO/BCO rollout modes) | Completions sampled per prompt per step (DPO/BCO: per epoch) |
-| `max_completion_length` | GRPO, RLOO | `256` | Max tokens generated per completion |
+| `max_completion_length` | GRPO, RLOO, BCO (modes 2-3) | `256` | Max tokens generated per completion |
 | `gradient_accumulation_steps` | all 5 | `16` | Effective batch = `per_device_train_batch_size * gradient_accumulation_steps`. With `drop_last=True` on the train dataloader, a dataset smaller than that effective batch produces **zero** batches per epoch; training silently exits at step 0 with `train_loss: 0`. Set this explicitly (e.g. `1`) for a small toy/demo dataset like the Quick Start's. |
-| `temperature` | GRPO, RLOO, PPO | `0.7` | Sampling temperature for rollout generation |
+| `temperature` | GRPO, RLOO, PPO, BCO, DPO | `0.7` | Sampling temperature for rollout generation |
 | `use_vllm` | GRPO (routed via `GRPOConfig`) | `False` | Enables vLLM-backed generation; combines with `vllm_mode` |
 | `vllm_mode` | GRPO | `"colocate"` (read by the wrapper's own vLLM patch check) | `"colocate"` or `"server"`: where the vLLM engine runs |
 | `peft_config` | all 5 | `None` | Dict or `PeftConfig` → resolved to a real `LoraConfig` via `_resolve_peft_config` |
