@@ -269,6 +269,8 @@ def test_wrappers_honour_explicit_trl_config_args(tmp_path):
         train_dataset=ds,
         reward_funcs=_dummy_reward,
         tools=[_dummy_tool],
+        use_cpu=True,
+        bf16=False,
         args=RLOOConfig(
             output_dir=str(tmp_path / "rloo_args"),
             max_completion_length=7,
@@ -294,6 +296,8 @@ def test_wrappers_honour_explicit_trl_config_args(tmp_path):
         use_rollouts=True,
         num_generations=1,
         prompts_per_epoch=2,
+        use_cpu=True,
+        bf16=False,
         args=BCOConfig(
             output_dir=str(tmp_path / "bco_args"),
             max_completion_length=6,
