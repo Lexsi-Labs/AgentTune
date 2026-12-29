@@ -78,6 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Tool calls keep their name and arguments. Arguments with a `name` or `function` key
+  (`<function=create_user>{"name": "Alice"}</function>`) were read as a call to a tool named
+  `Alice` with no arguments, in every format that names the tool outside the JSON (Llama,
+  Mistral, DeepSeek, Functionary, Harmony, ReAct). ReAct arguments with a nested object were cut at
+  the first `}` and reached the tool as one broken `input` string, and a brace inside a string
+  argument lost Mistral and Functionary calls.
 - Agentic PPO takes the old log-probabilities from a forward pass of the policy. They came from
   rebuilt logits holding the rollout's log-probs, which were all zero on the transformers path, so
   the first update already had a ratio far from 1 and a very large KL penalty.

@@ -1061,19 +1061,18 @@ def _load_first_json_object(text: str) -> Any:
 
 
 def _extract_balanced_json_object(text: str, start: int) -> str | None:
-    """From a "{" at or after ``start``, return the substring up to its
-    matching "}" by counting brace depth (handles nested objects, unlike a
-    non-greedy regex, which has no way to know where a *nested* "}" ends
-    vs. the outer one without a following literal to anchor on)."""
-    depth = 0
-    for i in range(start, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1]
-    return None
+    """Return the JSON object that begins at ``start`` (whitespace before it is
+    fine), or None. The JSON decoder finds where it ends, so nested objects and
+    braces inside strings are both handled."""
+    while start < len(text) and text[start].isspace():
+        start += 1
+    if not text.startswith("{", start):
+        return None
+    try:
+        _, end = json.JSONDecoder().raw_decode(text, start)
+    except json.JSONDecodeError:
+        return None
+    return text[start:end]
 
 
 # Llama 3.1/3.2 built-in tool format: <function=NAME>{...json args...}</function>
@@ -1244,10 +1243,22 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
     # dangling/mismatched closing tags, before attempting JSON.
     cleaned = re.sub(r"</?tool_?call\s*>", "", raw_text, flags=re.IGNORECASE).strip()
     parsed = _load_first_json_object(cleaned)
+    name_only_calls = None
     if parsed is not None:
-        normalised = _normalise_tool_calls(parsed if isinstance(parsed, list) else [parsed])
+        parsed = parsed if isinstance(parsed, list) else [parsed]
+        normalised = _normalise_tool_calls(parsed)
         if normalised is not None:
-            return normalised
+            first = parsed[0]
+            if (
+                "arguments" in first
+                or "parameters" in first
+                or isinstance(first.get("function"), dict)
+            ):
+                return normalised
+            # {"name": "Alice"} can also be the arguments of a call that is named
+            # in the text around it (<function=create_user>{"name": "Alice"}), so
+            # try the formats below first.
+            name_only_calls = normalised
 
     # Llama 3.1/3.2 built-in tool format. Validate each argument blob is real
     # JSON so a malformed call is skipped rather than passed downstream as an
@@ -1412,7 +1423,7 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
 
     # Last resort: every format tool_call_parse knows (e.g. <function=...>
     # blocks whose closing tags the template never emits).
-    return extract_tool_calls_from_text(raw_text)
+    return extract_tool_calls_from_text(raw_text) or name_only_calls
 
 
 def _assign_tool_call_ids(tool_calls: list[dict]) -> list[dict]:
