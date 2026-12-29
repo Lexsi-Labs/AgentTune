@@ -103,7 +103,9 @@ class ConfigValidator:
         errors = []
 
         # Precision validation
-        valid_precisions = {"fp32", "fp16", "bf16", "auto"}  # = PrecisionType values
+        from ..core.sft.config import PrecisionType
+
+        valid_precisions = {p.value for p in PrecisionType}
         precision = getattr(model_config, "precision", None)
         precision = getattr(precision, "value", precision)  # PrecisionType enum or plain str
         if precision is not None and precision not in valid_precisions:
