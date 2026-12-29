@@ -424,11 +424,13 @@ tools = isolate_tools([EchoTool(), EchoTool()], timeout_s=10)
 `IsolatedTool` presents the exact same `BaseTool` interface (`name`, `description`,
 `to_schema`, `execute`) as the tool it wraps, so a rollout loop can't tell an isolated
 tool from a local one. **Fallback guarantee**: if isolation fails for any reason
-(process pool unavailable, worker crash, timeout, an un-picklable tool, e.g. one
+(process pool unavailable, worker crash, an un-picklable tool, e.g. one
 holding a live socket or a `threading.Lock`), it falls back to running the tool
-in-process rather than blocking the loop. Every result's `metadata["isolation"]` tells
+in-process rather than blocking the loop. A timeout is the exception: the worker is
+killed and an error `ToolResult` (`error="timeout"`) comes back, and the tool is not run
+a second time. Every result's `metadata["isolation"]` tells
 you which path ran: `"process"`, `"in_process_fallback"` (with a `fallback_reason` of
-`"not_picklable"`, `"timeout"`, or `"isolation_error"`), or `"unavailable"` if you passed
+`"not_picklable"` or `"isolation_error"`), or `"unavailable"` if you passed
 `require_isolation=True` and isolation genuinely wasn't possible; that flag turns a
 silent fallback into an explicit error `ToolResult` for callers that must not run
 untrusted code in-process:

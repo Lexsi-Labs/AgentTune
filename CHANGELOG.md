@@ -236,6 +236,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accumulated since, instead of blocking every deploy for the life of the object.
 - The production-compositions guide says again that a configuration file is code: a `training.tools`
   entry of `type: custom` imports and constructs the class it names.
+- `IsolatedTool` did not enforce `timeout_s`: it waited for the worker to finish, then ran the tool a second time in the calling process (a 4 s tool with `timeout_s=1` took 9 s and ran twice). A timeout now kills the worker and returns an error result (`error="timeout"`) within about `timeout_s`, without re-running the tool.
 
 ## [1.1.0] - 2026-09-28
 
