@@ -21,6 +21,7 @@ class RunPythonTool(BaseTool):
         }
 
     def execute(self, code: str, timeout: int = 30) -> ToolResult:
+        tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
                 f.write(code)
@@ -32,7 +33,6 @@ class RunPythonTool(BaseTool):
                 text=True,
                 timeout=timeout,
             )
-            os.unlink(tmp_path)
             output = result.stdout + result.stderr
             return ToolResult(
                 success=result.returncode == 0,
@@ -43,6 +43,9 @@ class RunPythonTool(BaseTool):
             return ToolResult(success=False, output=None, error="Timeout exceeded")
         except Exception as e:
             return ToolResult(success=False, output=None, error=str(e))
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
 
 
 class RunBashTool(BaseTool):
