@@ -12,7 +12,9 @@ _FRACTION = re.compile(
     rf"([+-]?)(?:\\frac\{{({_NUMBER})\}}\{{({_NUMBER})\}}|({_NUMBER})/({_NUMBER}))"
 )
 _FRAC_ARG = r"\{(?:[^{}]|\{[^{}]*\})*\}"
-_ENDS_IN_FRACTION = re.compile(rf"(?<!\d)([+-]?\d*\\frac{_FRAC_ARG}{_FRAC_ARG})(?:\\\)|\\\]|\$|\.)*$")
+_ENDS_IN_FRACTION = re.compile(
+    rf"(?<!\d)([+-]?\d*\\frac{_FRAC_ARG}{_FRAC_ARG})(?:\\\)|\\\]|\$|\.)*$"
+)
 
 
 class MathAccuracyMetric(Metric):
@@ -123,7 +125,9 @@ class MathAccuracyMetric(Metric):
 
         # The latest explicit conclusion (patterns 1-2) wins; loose patterns 3 and 4 only
         # apply when there is none, each taking its last match.
-        conclusions = [m for p in conclusion_patterns[:2] for m in re.finditer(p, text, re.IGNORECASE)]
+        conclusions = [
+            m for p in conclusion_patterns[:2] for m in re.finditer(p, text, re.IGNORECASE)
+        ]
         if conclusions:
             return max(conclusions, key=lambda m: m.end()).group(1).replace(",", "")
         for pattern in conclusion_patterns[2:]:
