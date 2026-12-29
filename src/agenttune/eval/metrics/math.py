@@ -102,7 +102,7 @@ class MathAccuracyMetric(Metric):
         # 3. Boxed format (common in MATH dataset)
         boxed = self._boxed_content(text)
         normalized = self._normalize_latex(boxed)
-        if "\\frac" in normalized:
+        if _ENDS_IN_FRACTION.search(normalized):
             # Anything but a lone numeric fraction compares as text, e.g. 3\frac{1}{2}.
             return self._fraction_value(normalized) or normalized
         boxed_number = self._number_in(boxed)

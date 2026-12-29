@@ -58,6 +58,7 @@ def test_equal_fractions_match(pred, ref):
         (r"\boxed{18 \text{ dollars}}", "#### 18"),
         (r"\boxed{\text{5 apples}}", "5"),
         (r"\boxed{\text{5 apples}}. It took 3 days", "5"),
+        (r"\boxed{\frac{1}{2} \text{ or } 0.5}", "0.5"),
         ("<SOLUTION>He eats 3/4 of 20, which is 15</SOLUTION>", "15"),
     ],
 )
