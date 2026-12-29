@@ -189,7 +189,8 @@ def parse_xml_function_calls(text: str) -> list[dict] | None:
         if re.search(r"<parameter\s*=|<parameter\s+name=|<arg_key>|<arg\s+name=", body, re.I):
             args = _params_from_body(body)
         else:
-            blob = _calls_from_json_blob(body, require_args=False)
+            # require_args: {"name": "Alice"} is this function's own arguments.
+            blob = _calls_from_json_blob(body, require_args=True)
             if blob and len(blob) == 1 and blob[0]["function"]["name"] != name:
                 # Body is `{name, arguments}` rather than a raw args object.
                 calls.extend(blob)
@@ -401,6 +402,7 @@ def _parse_cohere_legacy_action(text: str) -> list[dict] | None:
 
 
 def _parse_react(text: str) -> list[dict] | None:
+    dec = json.JSONDecoder()
     calls: list[dict] = []
     for m in re.finditer(
         r"Action\s*:\s*([A-Za-z_][\w\.\-]*)\s*\nAction\s*Input\s*:\s*(\{.*?\})",
@@ -408,7 +410,9 @@ def _parse_react(text: str) -> list[dict] | None:
         flags=re.DOTALL,
     ):
         try:
-            args = json.loads(m.group(2))
+            # Decode from the "{": the regex stops at the first "}", which may
+            # close a nested object or sit inside a string.
+            args, _ = dec.raw_decode(text, m.start(2))
         except json.JSONDecodeError:
             args = {"input": m.group(2).strip()}
         if not isinstance(args, dict):
