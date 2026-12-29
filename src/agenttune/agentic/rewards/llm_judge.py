@@ -153,6 +153,7 @@ def _clamp_score(value: Any) -> float:
 
 def _parse_absolute(text: str) -> JudgeScore:
     text = _strip_fences(text)
+    obj = None
     try:
         obj = json.loads(text)
         if not isinstance(obj, dict) or "score" not in obj:
@@ -165,7 +166,9 @@ def _parse_absolute(text: str) -> JudgeScore:
     except Exception:
         import re
 
-        m = re.search(r"\b([01](?:\.\d+)?)\b", text)
+        # A JSON reply with an unusable score has none to find: a digit in its text isn't one.
+        has_bad_score = isinstance(obj, dict) and "score" in obj
+        m = None if has_bad_score else re.search(r"\b([01](?:\.\d+)?)\b", text)
         if m:
             return JudgeScore(score=float(m.group(1)), raw_response=text)
         return JudgeScore(
