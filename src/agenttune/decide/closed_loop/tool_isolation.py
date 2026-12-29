@@ -49,6 +49,10 @@ def _run_tool_in_worker(tool: BaseTool, kwargs: dict[str, Any]) -> ToolResult:
     return tool.execute(**kwargs)
 
 
+# Seconds a timed-out worker gets to exit after SIGTERM before it is killed.
+_KILL_GRACE_S = 1.0
+
+
 class IsolatedTool(BaseTool):
     """Wrap a ``BaseTool`` so its ``execute`` runs in a separate process.
 
@@ -105,9 +109,16 @@ class IsolatedTool(BaseTool):
             try:
                 result = future.result(timeout=self._timeout_s)
             except FutureTimeout:
-                # A worker that outlived the timeout is killed, not waited for.
-                for proc in list((getattr(pool, "_processes", None) or {}).values()):
+                # A worker that outlived the timeout is stopped, not waited for: ask it to exit,
+                # then kill it if it ignores that.
+                procs = list((getattr(pool, "_processes", None) or {}).values())
+                for proc in procs:
                     proc.terminate()
+                for proc in procs:
+                    proc.join(timeout=_KILL_GRACE_S)
+                    if proc.is_alive():
+                        proc.kill()
+                        proc.join(timeout=_KILL_GRACE_S)
                 raise
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)

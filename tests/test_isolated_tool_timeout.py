@@ -36,3 +36,45 @@ def test_timeout_is_enforced_and_tool_runs_once(tmp_path):
     assert res.success is False
     assert res.error == "timeout"
     assert counter.read_text() == "x"
+
+
+class _SigtermIgnoringTool(BaseTool):
+    name = "sigterm_ignoring"
+    description = "Ignore SIGTERM, record the pid, then sleep."
+
+    def __init__(self, pid_path: str) -> None:
+        self.pid_path = pid_path
+
+    def _parameters(self) -> dict:
+        return {"type": "object", "properties": {}}
+
+    def execute(self, **kwargs) -> ToolResult:
+        import os
+        import signal
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        with open(self.pid_path, "w") as f:
+            f.write(str(os.getpid()))
+        time.sleep(30)
+        return ToolResult(success=True, output="done")
+
+
+def test_a_worker_that_ignores_sigterm_is_killed(tmp_path):
+    import os
+
+    pid_path = tmp_path / "pid"
+    tool = IsolatedTool(_SigtermIgnoringTool(str(pid_path)), timeout_s=1)
+
+    result = tool.execute()
+
+    assert result.success is False and result.error == "timeout"
+    pid = int(pid_path.read_text())
+    deadline = time.monotonic() + 5
+    alive = True
+    while alive and time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.1)
+        except ProcessLookupError:
+            alive = False
+    assert not alive
