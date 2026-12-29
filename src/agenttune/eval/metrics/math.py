@@ -121,10 +121,10 @@ class MathAccuracyMetric(Metric):
             r"(?:takes?|needs?|requires?)\s+(?:a\s+total\s+of\s+)?([+-]?\d+(?:,\d{3})*(?:\.\d+)?)\s+(?:bolts?|units?|items?)",
         ]
 
-        for pattern in conclusion_patterns:
-            matches = re.findall(pattern, text, re.IGNORECASE)
-            if matches:
-                return matches[-1].replace(",", "")
+        # The latest conclusion wins across all the patterns, not the first pattern that hits.
+        conclusions = [m for p in conclusion_patterns for m in re.finditer(p, text, re.IGNORECASE)]
+        if conclusions:
+            return max(conclusions, key=lambda m: m.end()).group(1).replace(",", "")
 
         # 5. LaTeX-style answers
         latex_patterns = [

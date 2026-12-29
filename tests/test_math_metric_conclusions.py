@@ -17,6 +17,9 @@ def _accuracy(pred, ref):
         ("So the result is 3. Wait, let me recheck. So the result is 7", "7"),
         ("Janet makes 5 every day. Bob makes 9 every week.", "9"),
         ("It takes 2 bolts for the frame. It takes 3 bolts for the base.", "3"),
+        ("So the total is 16 eggs. The answer is 18", "18"),
+        ("So the total is 16 eggs.\nThe final answer is 18", "18"),
+        ("Total is 5. So each is 2. Answer: 18", "18"),
     ],
 )
 def test_later_conclusion_replaces_earlier_one(pred, ref):
