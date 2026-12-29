@@ -546,7 +546,15 @@ def test_string_zero_temperature_is_greedy(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "attr,bad", [("_max_new_tokens", "many"), ("_max_new_tokens", 6.5), ("_temperature", "hot")]
+    "attr,bad",
+    [
+        ("_max_new_tokens", "many"),
+        ("_max_new_tokens", 6.5),
+        ("_max_new_tokens", True),
+        ("_temperature", "hot"),
+        ("_temperature", True),
+        ("_temperature", -0.5),
+    ],
 )
 def test_non_numeric_settings_raise_a_clear_error(tmp_path, attr, bad):
     model, tok = _tiny_model_and_tokenizer(tmp_path)

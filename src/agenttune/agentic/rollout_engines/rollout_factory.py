@@ -58,6 +58,8 @@ def _as_number(name, value, *, integer=False):
     Raises ``ValueError`` for anything else, so a setting is never dropped silently.
     """
     try:
+        if isinstance(value, bool):
+            raise ValueError
         number = float(value)
         if not math.isfinite(number) or (integer and not number.is_integer()):
             raise ValueError
@@ -2306,6 +2308,8 @@ def _execute_trajectory(
                             0.7,
                         ),
                     )
+                    if _temp < 0:
+                        raise ValueError(f"temperature must be >= 0, got {_temp!r}")
                     _sample = bool(getattr(gen_config, "do_sample", True)) and _temp > 0
                     generate_kwargs = dict(
                         **enc,
