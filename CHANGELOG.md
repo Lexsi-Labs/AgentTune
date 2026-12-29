@@ -78,6 +78,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The deployment gate now builds its test set from a real audit log: completion entries were filed as stages, so the set was empty and `FullClosedLoop` never deployed. Thanks to Priyansh Kansara.
+- GRPO, RLOO and BCO rollouts on the transformers path ignored `max_completion_length` and `temperature` and always generated 256 tokens at 0.7; they now use the configured values (and `generation_kwargs`), and decode greedily when the temperature is 0. Thanks to anant (antcybersec).
+- On Gemma and Llama 3 templates the rollout prompt got a second BOS at generation, and on Qwen 2.5 and Qwen3 every tool call appeared twice in the next prompt; both are fixed.
+- Non-ASCII tool-call arguments (Hindi, Arabic and so on) were stored as `\uXXXX` escapes and shown that way to the model; they are now kept as text.
+- `RunPythonTool` left its temporary script behind when the run timed out or failed to start; it is now always removed.
+- `generate_scenarios` no longer raises `TypeError` when it prints the preview or the difficulty histogram.
+- `validate_config` works on a real `SFTConfig`: it raised `ModuleNotFoundError` on imports of modules that do not exist and rejected every valid precision (including `auto`), and the module raised `TypeError` on Python 3.12 and 3.13. The optimizer and scheduler availability checks, which could never run, are removed.
+- `monitor_training()` no longer raises `AttributeError`: it called a `ConfigValidator.validate_config` that does not exist.
+- An LLM judge reply with a null or non-numeric `score` now scores 0.0; before, a digit in its explanation was read as the score and it scored 1.0.
+- A NaN or infinite judge score now earns 0.0 in the per-stage, episode and collect decide rewards; it earned 1.0 before.
+- SQL reward: a gold answer written `1,234` now matches a reply of "the total is 1,234" (or `1234`); it scored 0.0 before.
+- Math metric: a boxed symbolic fraction such as `\frac{\pi}{2}` was scored by its last number, so it matched `\frac{3\pi}{2}`, and two unreadable answers matched each other. Such answers now compare as normalized LaTeX, a fraction at the end of free text is read as a fraction, and two empty answers no longer match.
+- Math metric: `\frac{1,000}{2}` and `1,000/2` read 2 instead of 500; thousands separators inside a fraction are now read.
+- Math metric: "So the total is 16 eggs. The answer is 18" read 16 because the first matching conclusion pattern won; the latest conclusion across all patterns now wins.
+- Math metric: the "Therefore/Thus/So/Hence" pattern backtracked quadratically, so a 200 KB answer with no number took about 12 s to score; the gap is now limited to 200 characters.
+- Agentic PPO: saving a checkpoint from a rank that does not write raised `AttributeError` (`is_distributed_loading_by_transformers`); the trainer now sets the attribute, so multi-process PPO saves complete.
 - Tool calls keep their name and arguments. Arguments with a `name` or `function` key
   (`<function=create_user>{"name": "Alice"}</function>`) were read as a call to a tool named
   `Alice` with no arguments, in every format that names the tool outside the JSON (Llama,
