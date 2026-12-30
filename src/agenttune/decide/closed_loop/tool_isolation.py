@@ -49,6 +49,10 @@ def _run_tool_in_worker(tool: BaseTool, kwargs: dict[str, Any]) -> ToolResult:
     return tool.execute(**kwargs)
 
 
+# Seconds a timed-out worker gets to exit after SIGTERM before it is killed.
+_KILL_GRACE_S = 1.0
+
+
 class IsolatedTool(BaseTool):
     """Wrap a ``BaseTool`` so its ``execute`` runs in a separate process.
 
@@ -99,10 +103,25 @@ class IsolatedTool(BaseTool):
             return self._run_in_process(kwargs, reason="not_picklable")
 
         # Try real process isolation.
+        pool = ProcessPoolExecutor(max_workers=1)
         try:
-            with ProcessPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(_run_tool_in_worker, self._tool, kwargs)
+            future = pool.submit(_run_tool_in_worker, self._tool, kwargs)
+            try:
                 result = future.result(timeout=self._timeout_s)
+            except FutureTimeout:
+                # A worker that outlived the timeout is stopped, not waited for: ask it to exit,
+                # then kill it if it ignores that.
+                procs = list((getattr(pool, "_processes", None) or {}).values())
+                for proc in procs:
+                    proc.terminate()
+                for proc in procs:
+                    proc.join(timeout=_KILL_GRACE_S)
+                    if proc.is_alive():
+                        proc.kill()
+                        proc.join(timeout=_KILL_GRACE_S)
+                raise
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
             if isinstance(result, ToolResult):
                 result.metadata = {
                     **(result.metadata or {}),
@@ -117,14 +136,13 @@ class IsolatedTool(BaseTool):
         except FutureTimeout:
             msg = f"isolated tool '{self.name}' timed out after {self._timeout_s}s"
             logger.warning(msg)
-            if self._require_isolation:
-                return ToolResult(
-                    success=False,
-                    output={"error": msg},
-                    error="timeout",
-                    metadata={"isolation": "process", "tool": self.name},
-                )
-            return self._run_in_process(kwargs, reason="timeout")
+            # Never re-run a tool that timed out: it already ran once.
+            return ToolResult(
+                success=False,
+                output={"error": msg},
+                error="timeout",
+                metadata={"isolation": "process", "tool": self.name},
+            )
         except Exception as exc:  # noqa: BLE001 — any isolation failure → fallback
             logger.warning("IsolatedTool('%s') process execution failed: %s", self.name, exc)
             if self._require_isolation:

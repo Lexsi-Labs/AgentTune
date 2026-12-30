@@ -59,6 +59,112 @@ def test_build_test_set_missing_file():
     assert gate.build_test_set("/nonexistent/audit.jsonl") == []
 
 
+def test_build_test_set_reads_audit_writer_log(tmp_path):
+    from agenttune.decide.audit import AuditWriter
+    from agenttune.decide.state import PipelineState
+
+    audit_path = tmp_path / "audit.jsonl"
+    state = PipelineState(
+        pipeline_id="pipe_real",
+        template_id="bfsi/kyc_triage",
+        template_version="1.0.0",
+        input_text="Review KYC for Alice",
+        input_hash="abc123",
+        config={},
+    )
+    writer = AuditWriter(str(audit_path))
+    writer.log_stage(
+        state,
+        {"id": "extract", "type": "llm_call"},
+        {"output": {"entities": ["Alice"]}},
+    )
+    state.stage_outputs = {"extract": {"entities": ["Alice"]}}
+    state.stage_iterations = {"extract": 1}
+    state.step_count = 1
+    state.verdict = "APPROVE"
+    state.is_complete = True
+    writer.write(state)
+
+    test_set = DeploymentGate(seed=0).build_test_set(str(audit_path), min_samples=1)
+    assert len(test_set) == 1
+    case = test_set[0]
+    assert case["pipeline_id"] == "pipe_real"
+    assert case["input_text"] == "Review KYC for Alice"
+    assert case["expected_verdict"] == "APPROVE"
+    assert case["expected_stage_outputs"] == {"extract": {"entities": ["Alice"]}}
+
+
+def test_full_loop_deploys_using_a_test_set_built_from_a_real_audit_log(tmp_path):
+    from agenttune.decide.audit import AuditWriter
+    from agenttune.decide.closed_loop import (
+        FullClosedLoop,
+        GateConfig,
+        PathAConfig,
+        RetrainingTrigger,
+        TriggerConfig,
+    )
+    from agenttune.decide.closed_loop.contracts import TrainingExample
+    from agenttune.decide.state import PipelineState
+
+    audit_path = tmp_path / "audit.jsonl"
+    writer = AuditWriter(str(audit_path))
+    runs = [("ok_1", "APPROVE", None), ("denied", "DENY", None), ("broken", None, "boom")]
+    for pid, verdict, error in runs:
+        state = PipelineState(
+            pipeline_id=pid,
+            template_id="bfsi/kyc_triage",
+            template_version="1.0.0",
+            input_text=f"input for {pid}",
+            input_hash="h",
+            config={},
+        )
+        writer.log_stage(state, {"id": "extract", "type": "llm_call"}, {"output": {"k": pid}})
+        state.verdict, state.error, state.is_complete = verdict, error, error is None
+        writer.write(state)
+
+    deployed = []
+    loop = FullClosedLoop(
+        path_a=PathAConfig(
+            audit_log_path=str(audit_path),
+            classifier_model="stub/model",
+            generator_model="stub/model",
+        ),
+        retrain_job=lambda examples: {"path": "/models/new"},
+        build_model_runner=lambda path: lambda text: "APPROVE",
+        old_model_runner=lambda text: "DENY",
+        trigger=RetrainingTrigger(
+            TriggerConfig(
+                total_failures_threshold=1,
+                dominance_ratio=1.0,
+                min_examples_ready=1,
+                max_buffer_size=100,
+            )
+        ),
+        gate_cfg=GateConfig(config_path="cfg.yaml", min_test_samples=1),
+        deploy_fn=lambda config_path, trained_path: deployed.append(trained_path),
+        rollback_fn=lambda config_path: None,
+    )
+
+    # Only the one successful run is a test case; the denied and errored runs are not.
+    assert [tc["pipeline_id"] for tc in loop.test_set] == ["ok_1"]
+
+    loop.runner.submit(
+        TrainingExample(
+            trajectory_id="t1",
+            original_failure_type="tool_crash",
+            root_cause="wrong_tool",
+            prompt=[{"role": "user", "content": "x"}],
+            chosen=[{"role": "assistant", "content": "right"}],
+            rejected=[{"role": "assistant", "content": "wrong"}],
+        )
+    )
+    assert loop.tick().retrain_started
+    loop.wait_for_retrain(timeout=5)
+
+    assert loop.last_decision.approved
+    assert deployed == ["/models/new"]
+
+
 # ---------------------------------------------------------------------------
 # Week 2 — score_model pass rate + compare_models A/B
 # ---------------------------------------------------------------------------

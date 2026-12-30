@@ -91,6 +91,8 @@ it by reward rank rather than crashing (BCO needs at least one example of each l
 | `num_generations` | — | `2` | (modes 2–3) rollouts sampled per prompt per epoch |
 | `prompts_per_epoch` | — | `16` | (modes 2–3) prompts sampled per epoch |
 | `score_threshold` | — | `0.5` | (modes 2–3) reward cutoff for the desirable label |
+| `max_completion_length` | `max_new_tokens` | `256` | (modes 2–3) max tokens generated per rollout turn |
+| `temperature` | — | `0.7` | (modes 2–3) sampling temperature (`0` for greedy decoding) |
 | `use_rollouts` | — | auto | force modes 2–3 on/off explicitly |
 | `tools` | — | `None` | tool callables; auto-enables mode 3 |
 | `embedding_func` / `embedding_tokenizer` | — | `None` | optional UDM density-ratio estimation (`prompt_sample_size`, `min_density_ratio`, `max_density_ratio` tune it further) |

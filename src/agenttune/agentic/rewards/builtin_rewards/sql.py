@@ -21,6 +21,9 @@ from ._reply import final_reply as _final_reply
 
 logger = logging.getLogger(__name__)
 
+# A comma between digits that starts a group of three: 1,234 and 1,234,567 but not 10,20.
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?:\D|$))")
+
 # A reasoning block cut off by the token limit has no closing tag; drop it to the end.
 _OPEN_THINK_RE = re.compile(r"(?:<think>|<\|START_THINKING\|>).*\Z", re.DOTALL | re.IGNORECASE)
 
@@ -568,7 +571,7 @@ def reward_correct_answer(completions, answer=None, **kwargs):
             final_text = tagged[-1]
         numbers = _ANSWER_NUMBER_RE.findall(final_text)
         try:
-            gt_val = float(gt)
+            gt_val = float(_THOUSANDS.sub("", str(gt)))
         except (ValueError, TypeError):
             want = str(gt).strip()
             score = 1.5 if want and final_text.strip() == want else 0.0

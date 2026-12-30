@@ -1295,6 +1295,10 @@ class TrlAgenticPPO:
             callbacks=self.kwargs.get("callbacks", None),
             peft_config=peft_config,
         )
+        # PPOTrainer never calls Trainer.__init__; Trainer._save reads this on non-writer ranks.
+        self.trainer.is_distributed_loading_by_transformers = getattr(
+            policy_model, "is_distributed_loading_by_transformers", False
+        )
         _alias_ppo_printer_loss(self.trainer)
         logger.info("[TrlAgenticPpo] PPOTrainer instantiated ✓")
 

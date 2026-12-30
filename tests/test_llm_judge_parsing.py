@@ -42,3 +42,21 @@ def test_judge_does_not_reward_nan(monkeypatch):
     judge = LLMJudge(rollout_engine=object())
     assert judge.evaluate_trajectory("task", "answer") == 0.0
     assert asyncio.run(judge.async_evaluate_trajectory("task", "other answer")) == 0.0
+
+
+UNUSABLE_SCORE = [
+    '{"score": null, "explanation": "failed at step 1"}',
+    '{"score": "high", "explanation": "see step 1"}',
+    '{"score": [], "explanation": "1 of 2 checks passed"}',
+    '{"explanation": "failed at step 1"}',
+    "[1]",
+]
+
+
+@pytest.mark.parametrize("reply", UNUSABLE_SCORE)
+def test_absolute_unusable_score_is_not_read_from_the_explanation(reply):
+    assert _parse_absolute(reply).score == 0.0
+
+
+def test_absolute_plain_text_score_is_still_read():
+    assert _parse_absolute("I give it 0.7 overall").score == 0.7

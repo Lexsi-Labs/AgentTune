@@ -5,7 +5,7 @@ import os
 from datetime import datetime
 from typing import Any
 
-from agenttune.decide.state import PASS_VERDICTS, PipelineState
+from agenttune.decide.state import PASS_VERDICTS, PipelineState, judge_score_reward
 
 
 class AuditWriter:
@@ -54,7 +54,7 @@ class AuditWriter:
                 output.get("overall_score") or output.get("consensus_score") or output.get("score")
             )
             if raw is not None:
-                return max(0.0, min(1.0, float(raw) / 10.0))
+                return judge_score_reward(raw)
             return None
 
         elif fn == "rule_pass_rate":
@@ -165,7 +165,7 @@ class AuditWriter:
                     or output.get("score")
                 )
                 if raw is not None:
-                    reward = max(0.0, min(1.0, float(raw) / 10.0))
+                    reward = judge_score_reward(raw)
 
             elif fn == "verdict_binary":
                 verdict = state.verdict

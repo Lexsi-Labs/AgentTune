@@ -852,6 +852,15 @@ class TrlAgenticBCO:
         self.trainer = TrainerClass(**trainer_kw, peft_config=peft_config)
         logger.info("[TrlAgenticBCO] BCOTrainer instantiated ✓")
 
+        # The rollout reads these for each turn it generates. BCOTrainer has no
+        # generation config, so without them every turn uses 256 tokens at 0.7.
+        _max_new = _get(self.kwargs, "max_completion_length", "max_new_tokens")
+        if _max_new is not None:
+            self.trainer._max_new_tokens = _max_new
+        _temp = _get(self.kwargs, "temperature")
+        if _temp is not None:
+            self.trainer._temperature = _temp
+
         if self._agentic_mode:
             tool_names = [
                 getattr(t, "__name__", str(t)) for t in (_get(self.kwargs, "tools") or [])

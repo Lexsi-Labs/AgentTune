@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from agenttune.agentic.rollout_engines.rollout_factory import _extract_tool_calls
 from agenttune.agentic.rollout_engines.tool_call_parse import (
     extract_tool_calls,
@@ -235,3 +237,66 @@ def test_function_block_with_malformed_json_body_is_skipped():
     calls = extract_tool_calls_from_text('<function=f>{"a": 1} trailing</function>')
     assert _names(calls) == ["f"]
     assert _args(calls) == {"a": 1}
+
+
+# ── The arguments must reach the tool whole, under the tool's own name ───────
+
+NAMED_FORMATS = {
+    "llama": "<function=my_tool>{}</function>",
+    "llama_unclosed": "<function=my_tool>{}",
+    "tool_call_function": "<tool_call><function=my_tool>{}</function></tool_call>",
+    "mistral": "[TOOL_CALLS]my_tool[ARGS]{}",
+    "mistral_greedy": "[my_tool]{}",
+    "deepseek": (
+        "<｜tool▁call▁begin｜>function<｜tool▁sep｜>my_tool\n```json\n{}\n```<｜tool▁call▁end｜>"
+    ),
+    "functionary": ">>>my_tool\n{}<|eot_id|>",
+    "harmony": ("<|channel|>commentary to=functions.my_tool<|constrain|>json<|message|>{}<|call|>"),
+    "react": "Thought: look it up\nAction: my_tool\nAction Input: {}\nObservation:",
+    "fenced": "tool_call: my_tool\n```json\n{}\n```",
+}
+
+
+@pytest.mark.parametrize("template", NAMED_FORMATS.values(), ids=NAMED_FORMATS.keys())
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"name": "Alice"},
+        {"name": "Alice", "age": 30},
+        {"function": "x^2"},
+        {"query": "shoes", "filter": {"size": 9}},
+        {"code": "a } b"},
+        {"code": "a { b"},
+    ],
+    ids=["name", "name_and_more", "function", "nested", "closing_brace", "opening_brace"],
+)
+def test_arguments_reach_the_named_tool_whole(template, arguments):
+    calls = _extract_tool_calls(None, template.replace("{}", json.dumps(arguments)))
+    assert _names(calls) == ["my_tool"]
+    assert _args(calls) == arguments
+
+
+def test_react_two_calls_with_nested_arguments():
+    text = (
+        'Action: search\nAction Input: {"filter": {"size": 9}}\n'
+        'Action: lookup\nAction Input: {"id": 1}'
+    )
+    calls = extract_tool_calls_from_text(text)
+    assert _names(calls) == ["search", "lookup"]
+    assert _args(calls, 0) == {"filter": {"size": 9}}
+    assert _args(calls, 1) == {"id": 1}
+
+
+def test_react_invalid_json_is_still_passed_as_input():
+    calls = extract_tool_calls_from_text("Action: search\nAction Input: {query: shoes}")
+    assert _names(calls) == ["search"]
+    assert _args(calls) == {"input": "{query: shoes}"}
+
+
+@pytest.mark.parametrize(
+    "text", ['{"name": "ping"}', '<tool_call>{"name": "ping"}</tool_call>'], ids=["bare", "tagged"]
+)
+def test_json_call_without_arguments_still_counts(text):
+    calls = _extract_tool_calls(None, text)
+    assert _names(calls) == ["ping"]
+    assert _args(calls) == {}

@@ -6,19 +6,15 @@ This module provides comprehensive validation for training configurations,
 including memory estimates, compatibility checks, and dataset validation.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..core.sft.config import SFTConfig
 
 logger = logging.getLogger(__name__)
-
-# Import config classes
-try:
-    from ..core.rl.config import UnifiedConfig
-    from ..core.sft.config import SFTConfig
-except ImportError:
-    # Handle circular import issues
-    SFTConfig = None
-    UnifiedConfig = None
 
 
 class ConfigValidator:
@@ -107,11 +103,13 @@ class ConfigValidator:
         errors = []
 
         # Precision validation
-        valid_precisions = {"fp32", "fp16", "bf16"}
-        if hasattr(model_config, "precision") and model_config.precision not in valid_precisions:
-            errors.append(
-                f"Invalid precision: {model_config.precision}. Must be one of {valid_precisions}"
-            )
+        from ..core.sft.config import PrecisionType
+
+        valid_precisions = {p.value for p in PrecisionType}
+        precision = getattr(model_config, "precision", None)
+        precision = getattr(precision, "value", precision)  # PrecisionType enum or plain str
+        if precision is not None and precision not in valid_precisions:
+            errors.append(f"Invalid precision: {precision}. Must be one of {valid_precisions}")
 
         # LoRA validation
         if hasattr(model_config, "peft_enabled") and model_config.peft_enabled:
@@ -163,19 +161,6 @@ class ConfigValidator:
         # Learning rate validation
         if train_config.learning_rate <= 0:
             errors.append("learning_rate must be positive")
-
-        # Optimizer/scheduler validation
-        if hasattr(train_config, "optimizer"):
-            from ..core.optimization import validate_optimizer_availability
-
-            if not validate_optimizer_availability(train_config.optimizer):
-                errors.append(f"Optimizer '{train_config.optimizer}' is not available")
-
-        if hasattr(train_config, "lr_scheduler"):
-            from ..core.optimization import validate_scheduler_availability
-
-            if not validate_scheduler_availability(train_config.lr_scheduler):
-                errors.append(f"Scheduler '{train_config.lr_scheduler}' is not available")
 
         return errors
 
@@ -444,7 +429,7 @@ class ConfigValidator:
             return False
 
 
-def estimate_memory_usage(config: SFTConfig | UnifiedConfig) -> float:
+def estimate_memory_usage(config: SFTConfig) -> float:
     """Estimate memory usage for a configuration."""
     validator = ConfigValidator()
     return validator.estimate_memory_usage(config)

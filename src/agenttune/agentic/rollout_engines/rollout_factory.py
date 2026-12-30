@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import math
 import os
 import re
 import uuid
@@ -20,6 +21,7 @@ from .tool_call_parse import (
     _parse_fenced_after_name,
     _parse_harmony_tool_calls,
     _parse_react,
+    dumps_args,
     extract_tool_calls_from_text,
 )
 
@@ -43,6 +45,28 @@ _HARMONY_WRAPPER_RE = re.compile(
     r"(?:<\|start\|>\S*)?<\|channel\|>\S+(?:\s+to=\S+)?(?:<\|constrain\|>\S+)?<\|message\|>"
     r"|<\|end\|>|<\|call\|>|<\|return\|>"
 )
+
+
+def _first_set(*values):
+    """The first value that is not None."""
+    return next(v for v in values if v is not None)
+
+
+def _as_number(name, value, *, integer=False):
+    """``value`` as a finite number; numeric strings such as ``"64"`` are accepted.
+
+    Raises ``ValueError`` for anything else, so a setting is never dropped silently.
+    """
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        number = float(value)
+        if not math.isfinite(number) or (integer and not number.is_integer()):
+            raise ValueError
+    except (TypeError, ValueError):
+        kind = "an integer" if integer else "a number"
+        raise ValueError(f"{name} must be {kind}, got {value!r}") from None
+    return int(number) if integer else number
 
 
 def _strip_harmony_markup(text):
@@ -427,6 +451,60 @@ def _template_drops_tool_results(tokenizer, chat_template: str | None = None) ->
     return _TOOL_TURN_DROPPED[key]
 
 
+_TOOL_CALL_TEXT_BLOCK = re.compile(r"\s*<tool_call>.*?(?:</tool_call>|\Z)", re.DOTALL)
+_TOOL_CALL_RENDERED_TWICE: dict[str, bool] = {}
+
+
+def _template_renders_tool_call_twice(tokenizer, chat_template: str | None = None) -> bool:
+    """True if the template writes an assistant turn's ``<tool_call>`` text from
+    ``content`` and the same call again from ``tool_calls`` (Qwen 2.5, Qwen3).
+    Probed once per template."""
+    template = chat_template or getattr(tokenizer, "chat_template", None)
+    key = str(template)
+    if key not in _TOOL_CALL_RENDERED_TWICE:
+        sentinel = "agenttune-call-probe"
+        text = f'<tool_call>\n{{"name": "f", "arguments": {{"k": "{sentinel}"}}}}\n</tool_call>'
+        call = {"type": "function", "function": {"name": "f", "arguments": {"k": sentinel}}}
+        probe = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": text, "tool_calls": [call]},
+        ]
+        try:
+            rendered = tokenizer.apply_chat_template(probe, chat_template=template, tokenize=False)
+            twice = str(rendered).count(sentinel) > 1
+        except Exception:
+            twice = False  # the render retries deal with a template that raises
+        _TOOL_CALL_RENDERED_TWICE[key] = twice
+    return _TOOL_CALL_RENDERED_TWICE[key]
+
+
+def _drop_duplicated_tool_call_text(
+    tokenizer, conversation: list[dict], chat_template=None
+) -> list[dict]:
+    """A copy of ``conversation`` for rendering, without the ``<tool_call>`` text in
+    ``content`` of assistant turns whose ``tool_calls`` the template renders as well.
+
+    The rollout keeps the text the model wrote in ``content`` (templates that ignore
+    ``tool_calls`` need it), so on Qwen 2.5 and Qwen3 the next prompt showed every call
+    twice. Only the render changes: the stored turn keeps its text. A turn is left alone
+    unless it has exactly one ``<tool_call>`` block per parsed call.
+    """
+    dup = [
+        i
+        for i, m in enumerate(conversation)
+        if m.get("role") == "assistant"
+        and m.get("tool_calls")
+        and isinstance(m.get("content"), str)
+        and len(_TOOL_CALL_TEXT_BLOCK.findall(m["content"])) == len(m["tool_calls"])
+    ]
+    if not dup or not _template_renders_tool_call_twice(tokenizer, chat_template):
+        return conversation
+    out = list(conversation)
+    for i in dup:
+        out[i] = {**out[i], "content": _TOOL_CALL_TEXT_BLOCK.sub("", out[i]["content"]).strip()}
+    return out
+
+
 def _keep_tool_results(
     tokenizer,
     conversation: list[dict],
@@ -434,7 +512,10 @@ def _keep_tool_results(
     tool_result_format: str = DEFAULT_TOOL_RESULT_FORMAT,
 ) -> list[dict]:
     """``conversation`` with its tool turns folded into user turns if the
-    template would otherwise drop them; unchanged otherwise."""
+    template would otherwise drop them; unchanged otherwise. Every renderer goes
+    through here, so a tool call the template would write twice is also reduced
+    to one (see ``_drop_duplicated_tool_call_text``)."""
+    conversation = _drop_duplicated_tool_call_text(tokenizer, conversation, chat_template)
     if any(m.get("role") == "tool" for m in conversation) and _template_drops_tool_results(
         tokenizer, chat_template
     ):
@@ -1061,19 +1142,18 @@ def _load_first_json_object(text: str) -> Any:
 
 
 def _extract_balanced_json_object(text: str, start: int) -> str | None:
-    """From a "{" at or after ``start``, return the substring up to its
-    matching "}" by counting brace depth (handles nested objects, unlike a
-    non-greedy regex, which has no way to know where a *nested* "}" ends
-    vs. the outer one without a following literal to anchor on)."""
-    depth = 0
-    for i in range(start, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1]
-    return None
+    """Return the JSON object that begins at ``start`` (whitespace before it is
+    fine), or None. The JSON decoder finds where it ends, so nested objects and
+    braces inside strings are both handled."""
+    while start < len(text) and text[start].isspace():
+        start += 1
+    if not text.startswith("{", start):
+        return None
+    try:
+        _, end = json.JSONDecoder().raw_decode(text, start)
+    except json.JSONDecodeError:
+        return None
+    return text[start:end]
 
 
 # Llama 3.1/3.2 built-in tool format: <function=NAME>{...json args...}</function>
@@ -1190,7 +1270,7 @@ def _normalise_tool_calls(parsed: list[dict]) -> list[dict] | None:
         if "type" in call and call["type"] == "function" and isinstance(call.get("function"), dict):
             fn = call["function"]
             if isinstance(fn.get("arguments"), dict):
-                fn["arguments"] = json.dumps(fn["arguments"])
+                fn["arguments"] = dumps_args(fn["arguments"])
             normalised.append(call)
         else:
             # Llama's built-in JSON tool format is flatter than the OpenAI
@@ -1200,7 +1280,7 @@ def _normalise_tool_calls(parsed: list[dict]) -> list[dict] | None:
             name = call["function"] if isinstance(call.get("function"), str) else call.get("name")
             args = call.get("arguments", call.get("parameters", {}))
             if isinstance(args, dict):
-                args = json.dumps(args)
+                args = dumps_args(args)
             normalised.append(
                 {
                     "type": "function",
@@ -1244,10 +1324,22 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
     # dangling/mismatched closing tags, before attempting JSON.
     cleaned = re.sub(r"</?tool_?call\s*>", "", raw_text, flags=re.IGNORECASE).strip()
     parsed = _load_first_json_object(cleaned)
+    name_only_calls = None
     if parsed is not None:
-        normalised = _normalise_tool_calls(parsed if isinstance(parsed, list) else [parsed])
+        parsed = parsed if isinstance(parsed, list) else [parsed]
+        normalised = _normalise_tool_calls(parsed)
         if normalised is not None:
-            return normalised
+            first = parsed[0]
+            if (
+                "arguments" in first
+                or "parameters" in first
+                or isinstance(first.get("function"), dict)
+            ):
+                return normalised
+            # {"name": "Alice"} can also be the arguments of a call that is named
+            # in the text around it (<function=create_user>{"name": "Alice"}), so
+            # try the formats below first.
+            name_only_calls = normalised
 
     # Llama 3.1/3.2 built-in tool format. Validate each argument blob is real
     # JSON so a malformed call is skipped rather than passed downstream as an
@@ -1275,7 +1367,7 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
                 pass
             args[k.strip()] = v
         if args:
-            qwen35_calls.append({"name": name.strip(), "arguments": json.dumps(args)})
+            qwen35_calls.append({"name": name.strip(), "arguments": dumps_args(args)})
     if qwen35_calls:
         normalised = _normalise_tool_calls(qwen35_calls)
         if normalised is not None:
@@ -1295,7 +1387,7 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
                     v = bare
             args[k.strip()] = v
         if args:
-            gemma4_calls.append({"name": name.strip(), "arguments": json.dumps(args)})
+            gemma4_calls.append({"name": name.strip(), "arguments": dumps_args(args)})
     if gemma4_calls:
         normalised = _normalise_tool_calls(gemma4_calls)
         if normalised is not None:
@@ -1376,7 +1468,7 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
                 pass
             args[k.strip()] = v
         if args:
-            glm_calls.append({"name": name.strip(), "arguments": json.dumps(args)})
+            glm_calls.append({"name": name.strip(), "arguments": dumps_args(args)})
     if glm_calls:
         normalised = _normalise_tool_calls(glm_calls)
         if normalised is not None:
@@ -1412,7 +1504,7 @@ def _extract_tool_calls(completion_msg: Any, raw_text: str) -> list[dict] | None
 
     # Last resort: every format tool_call_parse knows (e.g. <function=...>
     # blocks whose closing tags the template never emits).
-    return extract_tool_calls_from_text(raw_text)
+    return extract_tool_calls_from_text(raw_text) or name_only_calls
 
 
 def _assign_tool_call_ids(tool_calls: list[dict]) -> list[dict]:
@@ -2149,11 +2241,16 @@ def _execute_trajectory(
                 from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
                 from trl.models import unwrap_model_for_generation
 
+                # The template has already written the special tokens. A tokenizer that
+                # adds BOS by default (Gemma, Llama 3) would put a second one in front,
+                # which the prompt_ids the loss uses do not have.
+                _bos = getattr(tokenizer, "bos_token", None)
                 enc = tokenizer(
                     prompt_text,
                     return_tensors="pt",
                     padding=True,
                     padding_side="left",
+                    add_special_tokens=not (_bos and prompt_text.startswith(_bos)),
                 )
                 enc = {k: v.to(trainer.accelerator.device) for k, v in enc.items()}
                 prompt_len = enc["input_ids"].shape[1]
@@ -2184,14 +2281,45 @@ def _execute_trajectory(
                     _pad = getattr(tokenizer, "pad_token_id", None) or getattr(
                         tokenizer, "eos_token_id", None
                     )
+                    # Sampling settings, first one that is set: the trainer's own
+                    # generation config (GRPO and RLOO build it from the config, with
+                    # `generation_kwargs` applied), the trainer attributes (DPO, PPO and
+                    # BCO set them; they have no generation config), the config fields,
+                    # then 256 / 0.7. Greedy when the generation config says
+                    # `do_sample=False` or the temperature is 0.
+                    _targs = getattr(trainer, "args", None)
+                    _max_new = _as_number(
+                        "max_new_tokens",
+                        _first_set(
+                            getattr(gen_config, "max_new_tokens", None),
+                            getattr(trainer, "_max_new_tokens", None),
+                            getattr(_targs, "max_completion_length", None),
+                            getattr(_targs, "response_length", None),
+                            256,
+                        ),
+                        integer=True,
+                    )
+                    _temp = _as_number(
+                        "temperature",
+                        _first_set(
+                            getattr(gen_config, "temperature", None),
+                            getattr(trainer, "_temperature", None),
+                            getattr(_targs, "temperature", None),
+                            0.7,
+                        ),
+                    )
+                    if _temp < 0:
+                        raise ValueError(f"temperature must be >= 0, got {_temp!r}")
+                    _sample = bool(getattr(gen_config, "do_sample", True)) and _temp > 0
                     generate_kwargs = dict(
                         **enc,
-                        max_new_tokens=getattr(trainer, "_max_new_tokens", 256),
-                        temperature=getattr(trainer, "_temperature", 0.7),
-                        do_sample=True,
+                        max_new_tokens=_max_new,
+                        do_sample=_sample,
                         pad_token_id=_pad,
                         disable_compile=True,
                     )
+                    if _sample:
+                        generate_kwargs["temperature"] = _temp
                     if gen_config is not None:
                         generate_kwargs["generation_config"] = gen_config
 
@@ -2347,10 +2475,13 @@ def _execute_trajectory(
             UserWarning,
             stacklevel=2,
         )
+        # ensure_ascii=False: a tool description written in Hindi or Arabic reaches the
+        # model as text, not as \uXXXX escapes.
+        schemas_json = json.dumps(tool_schemas, indent=2, ensure_ascii=False)
         try:
-            fallback = tools_fallback_prompt.format(tools=json.dumps(tool_schemas, indent=2))
+            fallback = tools_fallback_prompt.format(tools=schemas_json)
         except (KeyError, ValueError, IndexError):
-            fallback = tools_fallback_prompt.replace("{tools}", json.dumps(tool_schemas, indent=2))
+            fallback = tools_fallback_prompt.replace("{tools}", schemas_json)
         conversation = list(conversation)  # don't edit the caller's prompt list
         if conversation and conversation[0].get("role") == "system":
             conversation[0] = {

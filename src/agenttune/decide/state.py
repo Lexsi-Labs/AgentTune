@@ -1,10 +1,17 @@
 """Pipeline state dataclass for LangGraph execution."""
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 PASS_VERDICTS = frozenset({"PASS", "APPROVE", "COMPLETE"})
+
+
+def judge_score_reward(raw: Any) -> float:
+    """Map a 0-10 judge score to [0, 1]. A non-finite score is 0.0: `min(1.0, nan)` is 1.0."""
+    reward = float(raw) / 10.0
+    return max(0.0, min(1.0, reward)) if math.isfinite(reward) else 0.0
 
 
 @dataclass

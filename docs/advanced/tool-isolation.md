@@ -62,9 +62,8 @@ def execute(self, **kwargs: Any) -> ToolResult:
             return result
         return ToolResult(success=True, output=result, metadata={"isolation": "process", "tool": self.name})
     except FutureTimeout:
-        if self._require_isolation:
-            return ToolResult(success=False, output={"error": msg}, error="timeout", ...)
-        return self._run_in_process(kwargs, reason="timeout")
+        # the worker is terminated; the tool is not run a second time
+        return ToolResult(success=False, output={"error": msg}, error="timeout", ...)
     except Exception as exc:
         if self._require_isolation:
             return ToolResult(success=False, output={"error": str(exc)}, error="isolation_failed", ...)
@@ -83,7 +82,7 @@ out, or any other exception during process dispatch) falls back to running the t
 *unless* `require_isolation=True`, in which case the same failure becomes an error
 `ToolResult` instead. Either way, every returned `ToolResult.metadata["isolation"]` records
 exactly what happened: `"process"`, `"in_process_fallback"` (with a `"fallback_reason"` of
-`"not_picklable"` / `"timeout"` / `"isolation_error"`), or `"unavailable"`, so isolation
+`"not_picklable"` / `"isolation_error"`), or `"unavailable"`, so isolation
 status is always observable on the result, not silently assumed.
 
 ### Worked example
@@ -220,7 +219,7 @@ different things, because they're watching for different failure modes:
 | | `IsolatedTool` | `OpenEnvTool` |
 |---|---|---|
 | **Always-present metadata** | `metadata["isolation"]` (`"process"` / `"in_process_fallback"` / `"unavailable"`), `metadata["tool"]` | `metadata["latency_ms"]` (wall-clock time of the remote call, measured with `time.monotonic()`), `metadata["remote_name"]` |
-| **On failure** | `metadata["fallback_reason"]` (`"not_picklable"` / `"timeout"` / `"isolation_error"`) when it fell back | `ToolResult(success=False, output={"error": ...}, error=...)`: a `RuntimeError` from the remote env is caught specifically; any other exception is caught and reported as `f"{type(exc).__name__}: {exc}"` |
+| **On failure** | `metadata["fallback_reason"]` (`"not_picklable"` / `"isolation_error"`) when it fell back; a timeout kills the worker and returns `error="timeout"` without re-running the tool | `ToolResult(success=False, output={"error": ...}, error=...)`: a `RuntimeError` from the remote env is caught specifically; any other exception is caught and reported as `f"{type(exc).__name__}: {exc}"` |
 | **What it's watching for** | Whether isolation itself succeeded | Whether the remote call itself succeeded, and how long it took |
 
 `OpenEnvTool.execute` logs every call at `debug` level on success and `warning`/`error` on

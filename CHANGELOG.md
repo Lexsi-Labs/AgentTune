@@ -78,6 +78,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The deployment gate now builds its test set from a real audit log: completion entries were filed as stages, so the set was empty and `FullClosedLoop` never deployed. Thanks to Priyansh.
+- GRPO, RLOO and BCO rollouts on the transformers path ignored `max_completion_length` and `temperature` and always generated 256 tokens at 0.7; they now use the configured values (and `generation_kwargs`), and decode greedily when the temperature is 0. A negative temperature, or a boolean where a number is expected, now raises a `ValueError`. Thanks to anant (antcybersec).
+- On Gemma and Llama 3 templates the rollout prompt got a second BOS at generation, and on Qwen 2.5 and Qwen3 every tool call appeared twice in the next prompt; both are fixed.
+- Non-ASCII tool-call arguments (Hindi, Arabic and so on) were stored as `\uXXXX` escapes and shown that way to the model; they are now kept as text.
+- `RunPythonTool` left its temporary script behind when the run timed out, failed to start or could not be written; it is now always removed.
+- `generate_scenarios` no longer raises `TypeError` when it prints the preview or the difficulty histogram.
+- `validate_config` works on a real `SFTConfig`: it raised `ModuleNotFoundError` on imports of modules that do not exist and rejected every valid precision (including `auto`), and the module raised `TypeError` on Python 3.12 and 3.13. The optimizer and scheduler availability checks, which could never run, are removed.
+- `monitor_training()` no longer raises `AttributeError`: it called a `ConfigValidator.validate_config` that does not exist.
+- An LLM judge reply with a null or non-numeric `score`, or a JSON object or array with no `score` at all (`{"explanation": "failed at step 1"}`, `[1]`), now scores 0.0; before, a digit in its explanation was read as the score.
+- A NaN or infinite judge score now earns 0.0 in the per-stage, episode and collect decide rewards; it earned 1.0 before.
+- SQL reward: a gold answer written `1,234` now matches a reply of "the total is 1,234" (or `1234`); it scored 0.0 before.
+- Math metric: a boxed symbolic fraction such as `\frac{\pi}{2}` was scored by its last number, so it matched `\frac{3\pi}{2}`, and `\frac{1}{0}` matched `\frac{5}{0}`. Such answers now compare as normalized LaTeX, and a fraction at the end of free text is read as a fraction.
+- Math metric: `\boxed{\frac{1}{2} \text{ or } 0.5}` is read as 0.5, not as the glued text `\frac{1}{2}0.5`; a boxed answer is kept as LaTeX only when it ends in a fraction.
+- Math metric: a long run of digits in a `<SOLUTION>` tag or last sentence made the fraction scan quadratic (40,000 digits took about 4 s); it is now linear.
+- Math metric: `\frac{1,000}{2}` and `1,000/2` read 2 instead of 500; thousands separators inside a fraction are now read.
+- Math metric: "So the total is 16 eggs. The answer is 18" read 16 because the first matching conclusion pattern won; the latest "Therefore ... is" or "answer is" conclusion now wins, while a later "earns N per" or "takes N units" phrase no longer overrides it.
+- Math metric: the "Therefore/Thus/So/Hence" pattern backtracked quadratically, so a 200 KB answer with no number took about 12 s to score; the gap is now limited to 200 characters.
+- Agentic PPO: the trainer lacked `is_distributed_loading_by_transformers`, so saving a checkpoint from a rank that does not write no longer raises `AttributeError`; the trainer now sets the attribute.
+- Tool calls keep their name and arguments. Arguments with a `name` or `function` key
+  (`<function=create_user>{"name": "Alice"}</function>`) were read as a call to a tool named
+  `Alice` with no arguments, in every format that names the tool outside the JSON (Llama,
+  Mistral, DeepSeek, Functionary, Harmony, ReAct). ReAct arguments with a nested object were cut at
+  the first `}` and reached the tool as one broken `input` string, and a brace inside a string
+  argument lost Mistral and Functionary calls. Thanks to Saksham (saksham1341).
 - Agentic PPO takes the old log-probabilities from a forward pass of the policy. They came from
   rebuilt logits holding the rollout's log-probs, which were all zero on the transformers path, so
   the first update already had a ratio far from 1 and a very large KL penalty.
@@ -212,6 +236,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accumulated since, instead of blocking every deploy for the life of the object.
 - The production-compositions guide says again that a configuration file is code: a `training.tools`
   entry of `type: custom` imports and constructs the class it names.
+- `IsolatedTool` did not enforce `timeout_s`: it waited for the worker to finish, then ran the tool a second time in the calling process (a 4 s tool with `timeout_s=1` took 9 s and ran twice). A timeout now kills the worker and returns an error result (`error="timeout"`) within about `timeout_s`, without re-running the tool.
 
 ## [1.1.0] - 2026-09-28
 
