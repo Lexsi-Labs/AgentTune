@@ -34,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `agenttune.agentic.tool_router`: train a small model that picks which tools to call, with what
+  arguments, or none (#40). `build_router_dataset()` builds SFT/GRPO rows with seeded tool shuffling,
+  distractor tools and synthesized abstain rows, and checks each example against its tools' JSON
+  schemas. Decisions are scored on tool selection, arguments (checked against each tool's JSON
+  schema and the gold values), irrelevant-tool calls and abstention, as four GRPO rewards in
+  `REWARD_REGISTRY` and as evaluation metrics; an empty or unparseable reply never counts as
+  abstaining.
+  `train_router_sft()` runs the SFT warm start. `ToolRouter` evaluates (with p50/p95 decision
+  latency), saves as a LoRA adapter or a full model with a `router_card.json`, and reloads with
+  `from_pretrained()`. See `docs/user-guide/tool-router.md`.
 - `result_match_reward(..., gold_sql=..., db_paths=...)`, both optional dataset columns:
   row order counts when `gold_sql` ends in a top-level ORDER BY, and `db_paths` lists SQLite
   files on which the rollout's query and `gold_sql` must also return the same rows (#20).

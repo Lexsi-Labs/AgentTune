@@ -108,6 +108,7 @@ nav:
     - Overview: user-guide/overview.md
     - Agentic Spine: user-guide/agentic-spine.md
     - RL Training: user-guide/rl-training.md
+    - Tool Router: user-guide/tool-router.md
     - Distillation: user-guide/distillation.md
     - DECIDE Workflows: user-guide/decide-workflows.md
     - Self-Healing: user-guide/self-healing.md

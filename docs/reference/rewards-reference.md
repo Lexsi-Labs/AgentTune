@@ -20,7 +20,7 @@ from .hybrid_prm import hybrid_prm_reward
 from .distilled_judge import distilled_judge_reward
 # ...plus explicit additions below
 
-REWARD_REGISTRY: dict[str, Callable] = { ... }  # 26 entries, listed below
+REWARD_REGISTRY: dict[str, Callable] = { ... }  # 31 entries, listed below
 ```
 
 Two `import *` statements land in the **same module namespace**, in this order: `sql.py`
@@ -55,10 +55,13 @@ and `summary_written_reward(prompts, completions, sample_dir=None, **kwargs)` (+
 file appears in `sample_dir` beyond the file-ingestion tool's original 4) are likewise now
 registered, under their own names.
 
-## The catalog: all 26 registered functions
+## The catalog: all 31 registered functions
 
-Every function returns `list[float]`, one score per completion. **Needs** is "nothing" for
-all of these; they're regex/string heuristics over the completion text. The `completions`
+Every function returns `list[float]`, one score per completion, except
+`router_argument_reward` and `router_irrelevant_tool_reward`, which return `None` for a
+completion where their axis doesn't apply. The four `router_*` rewards need the
+`router_tools` and `router_gold` columns that `build_router_dataset()` writes. **Needs** is
+"nothing" for all the others; they're regex/string heuristics over the completion text. The `completions`
 argument is a list where each item is either a raw string or a list of chat-message dicts;
 functions that read the "final answer" pick the last `role: assistant` message when given
 the list form.
@@ -98,10 +101,14 @@ too, as GRPO and RLOO do, when it tokenizes a `prompt` dataset itself.
 | `summary_written_reward` | `use_case.py` | `(prompts, completions, sample_dir=None, **kwargs)` | `+0.2` if a new file appears in `sample_dir` beyond the file-ingestion tool's original 4 |
 | `sql_format_reward` | `sql.py` | `(completions, **kwargs)` | `+0.2` for markdown structure (bold/headers/lists/code fences) in the final reply; `sql.py`'s own `format_reward`, under its non-shadowed key |
 | `finqa_format_reward` | `finqa.py` | `(prompts, completions, **kwargs)` | `finqa.py`'s own, differently-scored `format_reward` |
-| `finqa_sql_grounding_reward` | `finqa.py` | `(prompts, completions, **kwargs)` | See [above](#the-catalog-all-26-registered-functions) |
+| `finqa_sql_grounding_reward` | `finqa.py` | `(prompts, completions, **kwargs)` | See [above](#the-catalog-all-31-registered-functions) |
 | `finqa_calculator_grounding_reward` | `finqa.py` | `(prompts, completions, **kwargs)` | See above |
 | `finqa_placeholder_coverage_reward` | `finqa.py` | `(prompts, completions, answer=None, **kwargs)` | Unit-aware, tolerance-based version of `placeholder_coverage_reward` |
 | `finqa_answer_correctness_reward` | `finqa.py` | `(prompts, completions, answer=None, **kwargs)` | The **first** number in the final reply's `<answer>` against each gold number: `1.0` within 2%, `0.5` within 10%. Text answers: `1.0` exact, `0.5` as `answer_correctness_reward` |
+| `router_tool_selection_reward` | `tool_router/scoring.py` | `(completions, router_tools, router_gold, **kwargs)` | `1.0` if the reply's tool calls name exactly the gold tools, counting repeats (for an abstain row: the reply is `No tool applies.`), else `0.0`. An empty or unparseable reply scores `0.0` on every row. `router_tools`/`router_gold` are the columns `build_router_dataset()` writes; see [Tool Router](../user-guide/tool-router.md) |
+| `router_argument_reward` | `tool_router/scoring.py` | `(completions, router_tools, router_gold, **kwargs)` | Gold calls reproduced with the same tool and arguments, over the larger of the number of calls made and the number of gold calls, times the share of the reply's calls to offered tools whose arguments validate against the tool's JSON schema; `None` for an abstain row |
+| `router_irrelevant_tool_reward` | `tool_router/scoring.py` | `(completions, router_tools, router_gold, **kwargs)` | `1.0` if no call goes to an offered tool outside the gold set or to a tool that wasn't offered, else `0.0`; `None` when the row offers no such tool or the reply makes no call |
+| `router_abstention_reward` | `tool_router/scoring.py` | `(completions, router_tools, router_gold, **kwargs)` | `1.0` if the reply is `No tool applies.` when the gold has no call, or makes a call when the gold has some, else `0.0` |
 
 ## `result_match_reward`: what counts as a match
 
