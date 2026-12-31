@@ -1,5 +1,6 @@
 from collections.abc import Callable
 
+from ...tool_router.scoring import ROUTER_REWARDS as _ROUTER_REWARDS
 from . import finqa as _finqa_rewards
 
 # sql.py and use_case.py both define a `format_reward`; the `import *` above already
@@ -54,4 +55,7 @@ REWARD_REGISTRY: dict[str, Callable] = {
     "finqa_calculator_grounding_reward": _finqa_rewards.calculator_grounding_reward,
     "finqa_placeholder_coverage_reward": _finqa_rewards.placeholder_coverage_reward,
     "finqa_answer_correctness_reward": _finqa_rewards.answer_correctness_reward,
+    # Tool-router rewards (agenttune.agentic.tool_router); they read the `router_tools`
+    # and `router_gold` columns that build_router_dataset() writes
+    **_ROUTER_REWARDS,
 }
