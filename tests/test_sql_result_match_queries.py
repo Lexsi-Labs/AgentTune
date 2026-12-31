@@ -229,6 +229,17 @@ def last_reason():
 WIDE = ", ".join(f"printf('%.*c', 999999, 'x') as c{i}" for i in range(40))
 
 
+def _materializes_cte(sql):
+    """True when this SQLite's plan for `sql` builds the recursive CTE into a temp table (3.37)."""
+    import sqlite3
+
+    con = sqlite3.connect(":memory:")
+    con.execute("create table singer(name text, age int)")
+    plan = " ".join(str(row[-1]) for row in con.execute("explain query plan " + sql))
+    con.close()
+    return "MATERIALIZE" in plan
+
+
 @pytest.mark.parametrize(
     "sql, reason",
     [
@@ -244,10 +255,18 @@ WIDE = ", ".join(f"printf('%.*c', 999999, 'x') as c{i}" for i in range(40))
         # 40 columns of almost 1 MB each, per row
         (f"select {WIDE} from singer where age > 30", "columns"),
         # right width, rows of almost 1 MB each
-        (
+        pytest.param(
             "select name, printf('%.*c', 999999, 'x') from singer s, "
             "(with recursive c(x) as (select 1 union all select x + 1 from c) select x from c)",
             "more rows",
+            marks=pytest.mark.skipif(
+                _materializes_cte(
+                    "select name, printf('%.*c', 999999, 'x') from singer s, "
+                    "(with recursive c(x) as (select 1 union all select x + 1 from c) select x from c)"
+                ),
+                reason="this SQLite builds the endless CTE before the first row, so the 5 s deadline "
+                "ends the query ('interrupted') instead of the row limit",
+            ),
         ),
     ],
 )
